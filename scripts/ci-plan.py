@@ -154,6 +154,42 @@ def build_plan(arch, targets, force_all, base, head):
     }
 
 
+def build_plan_both(targets, force_all, base, head):
+    """arch=both：一条 run 内出双架构（用于全量发布 + manifest 合并）。
+
+    为什么需要：镜像的 amd64/arm64 两份如果分在两条独立 run 里构建，各自的
+    manifest job 只能看到自己那个架构的 tag，永远判「单架构 → 跳过合并」，
+    于是 `:<版本>` 这个合并 tag 永远不会出现（实测 #254/#255 就是这样）。
+    合并必须发生在同一个 run 内，所以这里把两个架构的计划合成一个矩阵：
+    每个平台项带 arch 字段，pack job 据此选对应的 target artifact。
+    """
+    per_arch = {}
+    for one_arch in ("x86_64", "arm64"):
+        result = build_plan(one_arch, targets, force_all, base, head)
+        for item in result["platforms"]:
+            item["arch"] = one_arch
+        per_arch[one_arch] = result
+
+    merged = []
+    for one_arch in ("x86_64", "arm64"):
+        merged.extend(per_arch[one_arch]["platforms"])
+
+    return {
+        "platforms": merged,
+        "need_target": any(r["need_target"] for r in per_arch.values()),
+        "need_target_x86_64": per_arch["x86_64"]["need_target"],
+        "need_target_arm64": per_arch["arm64"]["need_target"],
+        "target_changed": any(r["target_changed"] for r in per_arch.values()),
+        "target_hit": per_arch["x86_64"]["target_hit"],
+        "target_reason": "双架构：" + " / ".join(
+            "%s=%s" % (a, "需要" if per_arch[a]["need_target"] else "不需要") for a in ("x86_64", "arm64")),
+        "changed_files": per_arch["x86_64"]["changed_files"],
+        "base": base or "",
+        "head": head or "",
+        "mode": per_arch["x86_64"]["mode"],
+    }
+
+
 def render_text(result, arch, dry_run):
     lines = []
     lines.append("═══ CI 计划（架构 %s%s）═══" % (arch, "，DRY-RUN 不执行" if dry_run else ""))
@@ -205,7 +241,10 @@ def main():
         elif arg == "--dry-run":
             dry_run = True
 
-    result = build_plan(arch, targets, force_all, base, head)
+    if arch == "both":
+        result = build_plan_both(targets, force_all, base, head)
+    else:
+        result = build_plan(arch, targets, force_all, base, head)
     result["dry_run"] = dry_run
     if fmt == "json":
         print(json.dumps(result, ensure_ascii=False))

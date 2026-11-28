@@ -26,10 +26,10 @@ on:
         required: false
         default: ''
       arch:
-        description: '目标架构'
+        description: '目标架构（both = 一条 run 内出双架构并合并 manifest，用于全量发布）'
         required: false
         type: choice
-        options: ['x86_64', 'arm64']
+        options: ['x86_64', 'arm64', 'both']
         default: 'x86_64'
       targets:
         description: '只构建这些平台（逗号分隔；留空 = 全部；如 spk,fpk）'
@@ -105,6 +105,8 @@ jobs:
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
       need_target: ${{ steps.plan.outputs.need_target }}
+      need_target_x86_64: ${{ steps.plan.outputs.need_target_x86_64 }}
+      need_target_arm64: ${{ steps.plan.outputs.need_target_arm64 }}
       target_changed: ${{ steps.plan.outputs.target_changed }}
       has_registry: ${{ steps.plan.outputs.has_registry }}
       arch: ${{ steps.meta.outputs.arch }}
@@ -195,6 +197,8 @@ jobs:
             $force_flag --format json)"
           echo "platforms=$(printf '%s' "$json" | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin)["platforms"],ensure_ascii=False))')" >> "$GITHUB_OUTPUT"
           echo "need_target=$(printf '%s' "$json" | python3 -c 'import json,sys;print(str(json.load(sys.stdin)["need_target"]).lower())')" >> "$GITHUB_OUTPUT"
+          echo "need_target_x86_64=$(printf '%s' "$json" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(str(d.get("need_target_x86_64", d["need_target"])).lower())')" >> "$GITHUB_OUTPUT"
+          echo "need_target_arm64=$(printf '%s' "$json" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(str(d.get("need_target_arm64", d["need_target"])).lower())')" >> "$GITHUB_OUTPUT"
           echo "target_changed=$(printf '%s' "$json" | python3 -c 'import json,sys;print(str(json.load(sys.stdin)["target_changed"]).lower())')" >> "$GITHUB_OUTPUT"
           echo "has_registry=$(printf '%s' "$json" | python3 -c 'import json,sys;print(str(any(p["changed"] and p["publish"]=="registry" for p in json.load(sys.stdin)["platforms"])).lower())')" >> "$GITHUB_OUTPUT"
 
@@ -213,12 +217,37 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # 守卫套件：glob 全量跑 scripts/guards/check-*.py —— 新增守卫自动生效。
+      #   为什么用 glob：之前重写 workflow 时把整套守卫步骤弄丢了（14 个守卫在 CI 里
+      #   静默不跑），逐条列举一旦漏写就是门禁失效且没人发现。
+      #   需要参数的守卫（验包/架构校验类）在出货步骤单独跑，这里跳过。
+      - name: 守卫套件（全量 glob）
+        shell: bash
+        run: |
+          set -uo pipefail
+          fail=0
+          for guard in scripts/guards/check-*.py; do
+            case "$(basename "$guard")" in
+              check-fpk-payload.py|check-native-entity.py|check-package-parity.py|check-target-arch.py|check-release-assets.py|check-no-secrets.py) continue ;;
+            esac
+            echo "── $guard"
+            python3 "$guard" || { rc=$?; if [ "$rc" -eq 2 ]; then echo "   （用法提示，跳过）"; else fail=1; fi; }
+          done
+          [ "$fail" = "0" ] || { echo "✗ 守卫套件有失败项"; exit 1; }
+
   # ── 公共 target（缓存命中则跳过编译，约 2 分钟）─────────────────────────────
-  build-target:
-    name: 公共 target（${{ needs.plan-platforms.outputs.arch }}）
+  # ── 公共 target：两个架构各一个显式 job ───────────────────────────────────
+  #   为什么不用 matrix：GitHub 的 **job 级 if 不支持 matrix 上下文**（实测 422），
+  #   而「arch=both 时两个都跑、单选时只跑一个」必须在 job 级判断。两个显式 job
+  #   逻辑重复一点，但可靠且好读。
+  build-target-x86_64:
+    name: 公共 target（x86_64）
     needs: plan-platforms
-    if: needs.plan-platforms.outputs.need_target == 'true' && needs.plan-platforms.outputs.dry_run != 'true'
-    runs-on: ${{ needs.plan-platforms.outputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    if: >-
+      needs.plan-platforms.outputs.need_target_x86_64 == 'true'
+      && needs.plan-platforms.outputs.dry_run != 'true'
+      && (needs.plan-platforms.outputs.arch == 'x86_64' || needs.plan-platforms.outputs.arch == 'both')
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -229,14 +258,35 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           dsh_tag: ${{ needs.plan-platforms.outputs.dsh_tag }}
-          arch: ${{ needs.plan-platforms.outputs.arch }}
-          artifact-name: build-target-${{ needs.plan-platforms.outputs.arch }}
+          arch: x86_64
+          artifact-name: build-target-x86_64
 
-  # ── 平台产物（matrix 来自注册表；未变化的平台整段跳过）──────────────────────
+  build-target-arm64:
+    name: 公共 target（arm64）
+    needs: plan-platforms
+    if: >-
+      needs.plan-platforms.outputs.need_target_arm64 == 'true'
+      && needs.plan-platforms.outputs.dry_run != 'true'
+      && (needs.plan-platforms.outputs.arch == 'arm64' || needs.plan-platforms.outputs.arch == 'both')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 唯一构建（预编译 + 裁剪）
+        uses: ./.github/actions/build-target
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          dsh_tag: ${{ needs.plan-platforms.outputs.dsh_tag }}
+          arch: arm64
+          artifact-name: build-target-arm64
+
+  # ── 平台产物（matrix = 平台 × 架构；未变化的平台整段跳过）────────────────────
   pack:
-    name: ${{ matrix.name }}
-    needs: [plan-platforms, build-target]
-    # build-target 可能因「无需 target」而 skipped —— 只要 discover 成功就继续
+    name: ${{ matrix.name }}（${{ matrix.arch }}）
+    needs: [plan-platforms, build-target-x86_64, build-target-arm64]
+    # 两个 target job 都可能因「无需 target」而 skipped —— 只要计划成功就继续
     if: always() && needs.plan-platforms.result == 'success' && needs.plan-platforms.outputs.dry_run != 'true'
     strategy:
       fail-fast: false
@@ -244,7 +294,8 @@ jobs:
         include: ${{ fromJSON(needs.plan-platforms.outputs.platforms) }}
     runs-on: ${{ matrix.runner }}
     env:
-      ARCH: ${{ needs.plan-platforms.outputs.arch }}
+      # 架构来自矩阵项（arch=both 时同一个平台会有 x86_64 / arm64 两行）
+      ARCH: ${{ matrix.arch }}
       PLATFORM_NAME: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v5
@@ -253,7 +304,7 @@ jobs:
         if: matrix.changed && matrix.needs_target
         uses: ./.github/actions/pack-with-target
         with:
-          artifact-name: build-target-${{ needs.plan-platforms.outputs.arch }}
+          artifact-name: build-target-${{ matrix.arch }}
 
       # ── 发布型平台（spk/fpk 等）：执行注册表里声明的打包命令 ──
       - name: 打包（${{ matrix.name }}）
