@@ -194,19 +194,14 @@ PKG_VERSION="${PKG_VERSION:-$(resolve_pkg_version "$DSH_DIR")}"
 # 名牌名称（网页左上角；由打包脚本依 build-config.yaml brand_name 注入）
 BRAND_NAME="__BRAND_NAME__"
 # 外部数据区优先：TRIM_PKGVAR（fnOS 生命周期注入）或 SYNOPKG_PKGVAR / PKG_VAR（群晖注入），按版本分子目录
-# 优先级：PKG_VAR ＞ DSH_HOME ＞ 平台注入变量（TRIM_PKGVAR、SYNOPKG_PKGVAR）＞ 探测。
-#   为什么显式优先：平台变量会**继承**（在 DSH 自己的 shell 里跑本脚本时 SYNOPKG_PKGVAR 已在环境中），
-#   若让它抢先，调用方传进来的 PKG_VAR / PKG_VERSION 会被静默忽略 —— 实测就这么踩过：
-#   本想隔离到 <新根>/current 起一个测试实例，结果落到了正在运行的正式实例的 PID 上。
-if [ -n "${PKG_VAR:-}" ]; then
-  DSH_PKG_VAR_ROOT="$PKG_VAR"
-  DSH_HOME_PARENT="$PKG_VAR/$PKG_VERSION"
-  DSH_HOME_DIR="$DSH_HOME_PARENT/.dsh"
-elif [ -n "${DSH_HOME:-}" ]; then
-  DSH_HOME_DIR="$DSH_HOME"
-  DSH_HOME_PARENT="$(dirname "$DSH_HOME")"
-  DSH_PKG_VAR_ROOT="$(dirname "$DSH_HOME_PARENT")"
-elif [ -n "${TRIM_PKGVAR:-}" ]; then
+# 优先级：平台注入变量（TRIM_PKGVAR、SYNOPKG_PKGVAR）＞ PKG_VAR ＞ DSH_HOME ＞ 探测。
+#   为什么平台变量必须最优先：它们是套件/平台生命周期注入的**权威来源**。若把 PKG_VAR /
+#   DSH_HOME 排到前面，环境里任何残留的 DSH_HOME（上次 start.sh export 的、调试时设的、
+#   从父进程继承的）都会压过平台注入 —— 套件启动也会用错数据目录（实测：重启后
+#   DSH_HOME 变成 target/.dsh-home，原有会话/配置全看不到）。
+#   需要覆盖数据目录时（容器 / 隔离测试）用 env -u SYNOPKG_PKGVAR -u TRIM_PKGVAR 清掉
+#   平台变量，而不是靠调整优先级。
+if [ -n "${TRIM_PKGVAR:-}" ]; then
   DSH_PKG_VAR_ROOT="$TRIM_PKGVAR"
   DSH_HOME_PARENT="$TRIM_PKGVAR/$PKG_VERSION"
   DSH_HOME_DIR="$DSH_HOME_PARENT/.dsh"
@@ -214,6 +209,14 @@ elif [ -n "${SYNOPKG_PKGVAR:-}" ]; then
   DSH_PKG_VAR_ROOT="$SYNOPKG_PKGVAR"
   DSH_HOME_PARENT="$SYNOPKG_PKGVAR/$PKG_VERSION"
   DSH_HOME_DIR="$DSH_HOME_PARENT/.dsh"
+elif [ -n "${PKG_VAR:-}" ]; then
+  DSH_PKG_VAR_ROOT="$PKG_VAR"
+  DSH_HOME_PARENT="$PKG_VAR/$PKG_VERSION"
+  DSH_HOME_DIR="$DSH_HOME_PARENT/.dsh"
+elif [ -n "${DSH_HOME:-}" ]; then
+  DSH_HOME_DIR="$DSH_HOME"
+  DSH_HOME_PARENT="$(dirname "$DSH_HOME")"
+  DSH_PKG_VAR_ROOT="$(dirname "$DSH_HOME_PARENT")"
 else
   # 手动启动（无 TRIM_PKGVAR / SYNOPKG_PKGVAR / PKG_VAR 注入，如 SSH 直跑 ./start.sh）：
   # 优先复用群晖套件标准数据目录（/var/packages/<APP>/var → 真实数据卷，或 /volume*/@appdata/<APP>），
@@ -228,6 +231,10 @@ else
   for _name in "${APP_NAME:-}" "$(basename "$(dirname "$DSH_DIR")" 2>/dev/null)" "$(basename "$DSH_DIR" 2>/dev/null)"; do
     [ -n "$_name" ] || continue
     for _d in "/var/packages/${_name}/var" /volume*/@appdata/${_name}; do
+      # 精确匹配 PKG_VERSION：PKG_VERSION 来自 resolve_pkg_version（读 apps/cli/package.json
+      #   等处的**官方版本**，如 0.2.3-alpha.3），与 @appdata 下的版本目录同名，能精确命中。
+      #   注意不要改成「取最新版本目录」之类的兜底 —— 全新安装时新版本目录还没有 .dsh，
+      #   兜底会误选到旧版本目录，导致跨版本串数据。
       [ -d "$_d/$PKG_VERSION" ] && { SYNODATA="$_d"; break 2; }
     done
   done
@@ -236,8 +243,25 @@ else
     DSH_HOME_PARENT="$SYNODATA/$PKG_VERSION"
     DSH_HOME_DIR="$DSH_HOME_PARENT/.dsh"
   else
-    DSH_HOME_DIR="$DSH_DIR/.dsh-home/.dsh"
-    DSH_HOME_PARENT="$DSH_DIR/.dsh-home"
+    # 回退位置**绝不能**放 $DSH_DIR（= target/）：target 是套件安装目录，
+    #   卸载套件时会被 DSM 整个删掉 —— 数据跟着没，且「保留数据卸载」也救不回来
+    #   （保留的是 @appdata 下的版本目录，不是 target）。
+    #   所以优先在 @appdata/<APP>/<版本> 下建（与正式路径同区，卸载保留）；
+    #   只有那里不可写时才退回 target，并明确警告。
+    _fallback=""
+    for _d in /volume*/@appdata/"${APP_NAME:-dsh}"; do
+      [ -d "$_d" ] && [ -w "$_d" ] && { _fallback="$_d/$PKG_VERSION"; break; }
+    done
+    if [ -n "$_fallback" ]; then
+      DSH_HOME_DIR="$_fallback/.dsh"
+      DSH_HOME_PARENT="$_fallback"
+      mkdir -p "$DSH_HOME_DIR" 2>/dev/null || true
+    else
+      DSH_HOME_DIR="$DSH_DIR/.dsh-home/.dsh"
+      DSH_HOME_PARENT="$DSH_DIR/.dsh-home"
+      echo "[!] 数据目录回退到 $DSH_HOME_PARENT" >&2
+      echo "[!] 该位置在套件安装目录内，**卸载套件时会被删除**，请勿在此存重要数据" >&2
+    fi
   fi
 fi
 
@@ -1642,8 +1666,8 @@ cmd_check() {
       [ -f "$entry" ] || continue
       out=$(DSH_PROBE_ENTRY="$entry" timeout 30 "$NODE_BIN" --input-type=module \
             -e 'import(process.env.DSH_PROBE_ENTRY).catch(e=>{console.log(e.message);process.exit(1)})' 2>&1 || true)
-      if printf '%s' "$out" | grep -q "Cannot find package"; then
-        echo "       ✗ ${entry#"$DSH_DIR"/}: $(printf '%s' "$out" | grep -m1 'Cannot find package')"
+      if printf '%s' "$out" | grep -qE "Cannot find (package|module)"; then
+        echo "       ✗ ${entry#"$DSH_DIR"/}: $(printf '%s' "$out" | grep -m1E 'Cannot find (package|module)')"
         probe_bad=1
       fi
     done
@@ -1852,6 +1876,19 @@ DSH_WRAPPER_EOF
   # PATH 前置用户级 pnpm wrapper（如需 pnpm 插件安装）
   export PATH="$HOME/.local/bin:$PATH"
   ensure_pid_dirs
+  # ── 清空日志前，先把上次运行期的缺包记录摘出来 ────────────────────────
+  #   为什么必须在这里做：ensure_tmpfile_writable 会用 `: > "$LOG_FILE"` **清空**日志，
+  #   上次运行期「用户点功能报 Cannot find module」的记录会随之丢失 —— 那样后台补包
+  #   永远读不到线索（实测踩过：日志里明明写过记录，启动后 grep 不到）。
+  #   摘出来的包名累积到 .deps-pending，由启动成功后的后台任务消费。
+  if [ -f "$LOG_FILE" ] && [ -s "$LOG_FILE" ]; then
+    local _harvest
+    _harvest="$(missing_from_log all)"
+    if [ -n "$_harvest" ]; then
+      printf '%s\n' "$_harvest" >> "$PID_DIR/.deps-pending" 2>/dev/null || true
+      sort -u "$PID_DIR/.deps-pending" -o "$PID_DIR/.deps-pending" 2>/dev/null || true
+    fi
+  fi
   ensure_tmpfile_writable "$LOG_FILE" || return 1
   # 日志：超过上限先轮转一次（只留 .1），然后【追加】写 —— 保留上一次运行现场，崩溃排查用
   #   ⚠ 这段必须放在下面那段 env 续行块**之前**：续行块中间不能插注释或其它语句，
@@ -1888,6 +1925,26 @@ DSH_WRAPPER_EOF
       sleep 3
       echo "DSH 启动完成"
       echo ""
+      # ── 启动成功后：**后台**补齐上次暴露的可选功能包（不阻塞启动）──────────
+      #   数据源是 .deps-pending（启动前从日志摘出来的缺包名），不是日志本身 ——
+      #   因为日志在启动时会被清空，运行期的错误记录不跨启动保留。
+      #   补完对用户**无感**：不提示、不催重启；Node 缓存导致新包要等用户自然的下一次
+      #   重启才生效，这属于预期，不需要专门打扰。
+      if [ -z "${DSH_DEPS_BG:-}" ] && [ -s "$PID_DIR/.deps-pending" ]; then
+        export DSH_DEPS_BG=1
+        local _pending
+        _pending="$(sort -u "$PID_DIR/.deps-pending" 2>/dev/null || true)"
+        rm -f "$PID_DIR/.deps-pending" 2>/dev/null || true
+        if [ -n "$_pending" ]; then
+          # 延迟 30 秒再补：pnpm add 会抢磁盘与 CPU，与 DSH 启动争 IO 时实测把启动
+          #   拖慢 15 秒（基线 13.8 s → 29 s）。等 DSH 起完再补，启动侧完全无感。
+          #   注意不能用 `nice rescue_deps` —— nice 只认外部命令，不认 shell 函数
+          #   （实测报 nice: 'rescue_deps': No such file or directory）。
+          # shellcheck disable=SC2086
+          ( sleep 30; rescue_deps $_pending >>"$PID_DIR/.deps-bg.log" 2>&1 ) </dev/null >/dev/null 2>&1 &
+          disown 2>/dev/null || true
+        fi
+      fi
       local TOKEN
       TOKEN=$(get_token)
       if [ -n "$TOKEN" ]; then
@@ -2066,14 +2123,27 @@ resolve_missing_spec() {
   return 0
 }
 
-# 从最近启动日志提取 "Cannot find package 'X'" 的包名（去重）
+# 从启动日志提取 "Cannot find package/module 'X'" 的包名（去重）
+#   $1=tail（默认）只扫最近 2000 行；$1=all 扫全文件。
+#   为什么需要两种范围：
+#     · 启动失败救援用 tail —— 只看最近，避免把早已修好的旧记录反复补；
+#     · 启动前摘记录用 all —— 上次运行期的记录可能落在日志任何位置，
+#       而日志随后会被 ensure_tmpfile_writable 清空，漏掉就再也拿不到线索。
+#   「日志里什么算缺包」只在这里定义一次：调用方一律走本函数，不另写 grep 管道
+#   （两份规则会漂移，实测出现过只认 package、漏掉整类 module 缺失）。
 missing_from_log() {
+  local scope="${1:-tail}"
   [ -f "$LOG_FILE" ] || return 0
   # 同时认 "Cannot find package" 与 "Cannot find module"：
   #   原生二进制缺失报的是 MODULE（实测 node-addon-require-builtin-linux-arm64-gnu 缺失
   #   时日志为 Cannot find module '...'），只认 package 会漏掉整类原生包缺失、导致
   #   「依赖兜底」永不触发（armv8 坏包装上去就只能启动失败，无法自愈）。
-  grep -oE "Cannot find (package|module) '[^']+'" "$LOG_FILE" 2>/dev/null \
+  if [ "$scope" = "all" ]; then
+    cat "$LOG_FILE" 2>/dev/null
+  else
+    tail -n 2000 "$LOG_FILE" 2>/dev/null
+  fi \
+    | grep -oE "Cannot find (package|module) '[^']+'" 2>/dev/null \
     | sed -E "s/Cannot find (package|module) '//; s/'\$//" \
     | grep -vE '^(\.|/|[A-Za-z]:)' \
     | grep -vE '\.\.' \
