@@ -1408,6 +1408,21 @@ _pid_is_this_instance() {
   tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "DSH_HOME=$DSH_HOME_DIR"
 }
 
+# ── 载荷归属校验：只认「属于本套件载荷」的进程（不要求数据根相同）──────────────
+#   为什么需要比 _pid_is_this_instance 更宽：升级后旧实例的 DSH_HOME 指向**旧版本目录**，
+#   而新脚本的 DSH_HOME_DIR 是新版本目录 —— 若按数据根精确匹配，跨版本的旧实例永远不会
+#   被清理，它会一直占着对外端口，导致新实例起不来（实测：升级后页面仍连到旧实例）。
+#   清理场景只关心「同一份载荷」，所以这里放宽到只校验命令行含载荷路径。
+#   注意：本函数只能解决「同用户」的残留。若旧进程属主与当前运行身份不同（例如有人用
+#   管理员身份手工启动过），普通用户无权终止它 —— 那种情况由调用方检测并明确报错。
+_pid_belongs_to_this_payload() {
+  local pid="$1"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "$DSH_DIR"
+}
+
 is_running() {
   if [ -f "$PID_FILE" ]; then
     local pid
@@ -1440,7 +1455,7 @@ kill_stale_instances() {
       [ -f "$_legacy" ] || continue
       pid="$(cat "$_legacy" 2>/dev/null)"
       [ -n "$pid" ] || continue
-      if _pid_is_this_instance "$pid"; then
+      if _pid_belongs_to_this_payload "$pid"; then
         found=$((found + 1))
         if [ "$dry" = "--dry-run" ]; then
           echo "  旧 PID 文件残留 pid=$pid（$_legacy）"
@@ -1460,7 +1475,8 @@ kill_stale_instances() {
       *"$DSH_DIR/apps/cli/lib/bin.js"*|*"DSH_REPAIR_DIR=$DSH_DIR"*) ;;
       *) continue ;;
     esac
-    _pid_is_this_instance "$pid" || continue
+    # 清理场景不再要求 DSH_HOME 相同（跨版本旧实例的 DSH_HOME 是旧版本目录，
+    #   但同样会占端口）；cmdline 已确认属于本载荷，这里直接清。
     found=$((found + 1))
     if [ "$dry" = "--dry-run" ]; then
       echo "  残留 pid=$pid cmd=$(printf '%s' "$cmd" | cut -c1-70)"
