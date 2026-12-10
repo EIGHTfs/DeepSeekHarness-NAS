@@ -236,6 +236,23 @@ def main():
     if "--list" in sys.argv:
         for x in listing:
             print("  " + x)
+
+    # --json：给「提交前预处理」用的机器可读输出（插件会把本脚本当预处理命令）。
+    #   契约（插件报错原文）：必须含 summary:{blocker,warning,notice,total}；
+    #   本脚本每条违规都是硬失败 → 全部计入 blocker。
+    #   changed 三项固定为 0：本脚本只做检查、不改文件，如实声明「没有产生改动」。
+    #   注意：插件会自动追加 --repo/--json，调用方不必再传（重复传会重复一遍）。
+    if "--json" in sys.argv:
+        import json as _json
+        print(_json.dumps({
+            "ok": not v,
+            "checked": len(listing),
+            "violations": v,
+            "summary": {"blocker": len(v), "warning": 0, "notice": 0, "total": len(v)},
+            "changed": {"added": 0, "modified": 0, "deleted": 0, "files": []},
+        }, ensure_ascii=False))
+        return 0 if not v else 1
+
     if v:
         print("✗ 命名守卫失败（%d 项）：" % len(v))
         for x in v:
