@@ -9,6 +9,8 @@ name: Repo hygiene
 #
 # 当前检查项：
 #   · 凭据扫描（scripts/guards/check-no-secrets.py）：防止把本机填入的 GitHub token 误提交。
+#   · 契约测试（test/*.sh）：本仓内部约定的断言（构建 plan 的输出字段与 workflow 期望
+#     是否一致、start.sh 模板结构、版本方案、裁剪产物、安全删除等）。
 #     背景：scripts/watch-official-local.sh 按部署口径把 token 写成脚本内常量，入库版本留空，
 #     本机部署时手动填入 —— 一旦 git add -A 就会把真实 token 带进公开仓库。
 
@@ -33,3 +35,24 @@ jobs:
 
       - name: 凭据扫描（不得出现令牌或非空 GITHUB_TOKEN）
         run: python3 scripts/guards/check-no-secrets.py
+
+      # 契约测试：test/ 下的脚本测试验证的是「本仓内部约定」，与「这次构建出来的
+      # 包对不对」无关 —— 所以归这里，不跟构建走：
+      #   ① 构建 plan 的输出字段（arch / need_target 分架构）与 workflow 的期望一致；
+      #   ② start.sh 模板的结构（数据根优先级、补包逻辑、PID 校验等）；
+      #   ③ 版本方案、裁剪产物、安全删除等固定规则。
+      # 为什么必须进 CI：这些测试此前只在本地手动跑，CI 一次都不执行 ——
+      #   「计划输出缺字段、workflow 却依赖它」这类断裂就只能靠真机构建连续失败才暴露
+      #   （代价：十几轮无人值守构建空转，Release 停在旧版本）。
+      # 全量约 3 秒，成本可忽略。
+      - name: 契约测试（test/）
+        shell: bash
+        run: |
+          set -uo pipefail
+          fail=0
+          for suite in test/*.test.sh test/test-*.sh; do
+            [ -f "$suite" ] || continue
+            echo "── $suite"
+            timeout 180 bash "$suite" || { echo "   ✗ $(basename "$suite") 失败"; fail=1; }
+          done
+          [ "$fail" = "0" ] || { echo "✗ 契约测试有失败项"; exit 1; }

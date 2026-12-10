@@ -235,22 +235,6 @@ jobs:
           done
           [ "$fail" = "0" ] || { echo "✗ 守卫套件有失败项"; exit 1; }
 
-      # 测试套件：跑 test/ 下的脚本测试（全量 8 个约 3 秒，成本可忽略）。
-      #   为什么必须进 CI：这些测试此前只在本地手动跑，CI 完全不执行 ——
-      #   于是「计划输出字段与 workflow 期望不一致」这类契约断裂只能等到真机构建
-      #   连续失败才被发现（代价：十几轮无人值守构建空转）。
-      - name: 测试套件（test/）
-        shell: bash
-        run: |
-          set -uo pipefail
-          fail=0
-          for suite in test/*.test.sh test/test-*.sh; do
-            [ -f "$suite" ] || continue
-            echo "── $suite"
-            timeout 180 bash "$suite" || { echo "   ✗ $(basename "$suite") 失败"; fail=1; }
-          done
-          [ "$fail" = "0" ] || { echo "✗ 测试套件有失败项"; exit 1; }
-
   # ── 公共 target（缓存命中则跳过编译，约 2 分钟）─────────────────────────────
   # ── 公共 target：两个架构各一个显式 job ───────────────────────────────────
   #   为什么不用 matrix：GitHub 的 **job 级 if 不支持 matrix 上下文**（实测 422），
