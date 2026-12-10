@@ -58,7 +58,7 @@ run_scenario() {
     [ -n "$wz_dsh" ] && export wizard_dsh_port="$wz_dsh"
     [ -n "$wz_container" ] && export wizard_container_port="$wz_container"
     apply_wizard_ports
-  ) >/dev/null 2>&1
+  ) >"$WORK/$name-installer.log" 2>&1
 
   local got_ui
   got_ui="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*"\([0-9]*\)".*/\1/p' "$pkgbase/ui/config" 2>/dev/null)"
@@ -66,6 +66,15 @@ run_scenario() {
     echo "  ✓ $name: ui/config port = $got_ui（期望 $expect_ui）"
   else
     echo "  ✗ $name: ui/config port = ${got_ui:-无}（期望 $expect_ui）" >&2
+    # 失败必须能自证：把 installer 的原始输出与关键输入打出来。
+    #   这里以前把 installer 输出丢进 /dev/null，CI 红的时候完全看不出
+    #   「端口取错」还是「函数根本没执行」，只能靠猜。
+    echo "    · installer 输出：" >&2
+    sed 's/^/      /' "$WORK/$name-installer.log" >&2 2>/dev/null || true
+    echo "    · ui/config 实际内容：$(cat "$pkgbase/ui/config" 2>/dev/null)" >&2
+    echo "    · ports 文件（应存在）：$(ls -l "$spkvar/0.2.0-rc.2/ports" 2>/dev/null || echo 不存在)" >&2
+    echo "    · 历史 ports 内容：$(printf '%s' "$hist" | tr '\n' ' ')" >&2
+    echo "    · 向导值：proxy=[$wz_proxy] dsh=[$wz_dsh] container=[$wz_container]" >&2
     return 1
   fi
   # ports 文件也应写入最终值
