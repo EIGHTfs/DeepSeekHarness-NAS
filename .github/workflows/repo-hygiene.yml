@@ -50,8 +50,8 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          for suite in test/*.test.sh test/test-*.sh; do
-            [ -f "$suite" ] || continue
+          # 去重：两种命名都匹配（*.test.sh 与 test-*.sh），同一文件只跑一次
+          for suite in $(ls test/*.test.sh test/test-*.sh 2>/dev/null | sort -u); do
             echo "── $suite"
             timeout 180 bash "$suite" || { echo "   ✗ $(basename "$suite") 失败"; fail=1; }
           done
