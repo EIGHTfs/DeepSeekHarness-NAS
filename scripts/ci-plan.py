@@ -128,6 +128,11 @@ def build_plan(arch, targets, force_all, base, head):
         runner_map = entry.get("runner") or {}
         plan.append({
             "name": name,
+            # arch 必须随每个平台项下发：pack job 用 matrix.arch 决定「跑哪个 target
+            #   产物」（artifact 名 / 运行器 / ARCH 环境变量）。单架构模式若不带这个字段，
+            #   渲染出来就是 build-target-（空），下载必然失败（实测：所有 pack job
+            #   都倒在这一步，自动化连续多轮空转）。
+            "arch": arch,
             "desc": entry.get("desc") or name,
             "changed": changed,
             "reason": reason,
@@ -144,6 +149,10 @@ def build_plan(arch, targets, force_all, base, head):
     return {
         "platforms": plan,
         "need_target": need_target,
+        # 分架构的 need_target：build.yml 的 target job 按架构各一个，不能只看总数。
+        #   单架构模式下另一个架构明确为 False（否则会被误判成「也该建」）。
+        "need_target_x86_64": need_target if arch == "x86_64" else False,
+        "need_target_arm64": need_target if arch == "arm64" else False,
         "target_changed": target_changed,
         "target_hit": (target_hit if len(target_hit) <= 3 else target_hit[:3] + ["等 %d 个" % len(target_hit)]) if target_hit else (["（无基准，按需要重建处理）"] if files is None else []),
         "target_reason": ("需要：" + ",".join(changed_names)) if need_target else "本次无需 target",
