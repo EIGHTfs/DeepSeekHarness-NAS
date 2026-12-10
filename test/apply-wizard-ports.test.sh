@@ -17,11 +17,24 @@
 #===============================================================================
 set -euo pipefail
 
+# ── 清掉可能继承的套件注入变量 ────────────────────────────────────────────
+# 为什么必须有：在套件自己的 shell 里跑测试时会带上 SYNOPKG_*（installer 第一行就读它）、
+# DSH_*、PKG_* 等，installer 因此走「已在套件上下文」的分支 —— 结果是本地恒绿、
+# CI 恒红（CI 是干净环境，这些变量不存在，set -u 下直接 unbound 退出）。
+# 测试必须是确定性的：环境里有什么不该影响结论。
+_leaked=""
+for _v in SYNOPKG_PKGNAME SYNOPKG_PKGVAR SYNOPKG_PKGDEST SYNOPKG_PKGTMP TRIM_PKGVAR \
+          PKG_VAR PKG_VERSION DSH_HOME SPK_ROOT PACKAGE_NAME PACKAGE_BASE PKG_VAR_DIR \
+          wizard_proxy_port wizard_dsh_port wizard_container_port; do
+  if [ -n "${!_v:-}" ]; then _leaked="$_leaked $_v"; unset "$_v"; fi
+done
+[ -z "$_leaked" ] || echo "▶ 已清理继承的套件变量:$_leaked"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_SPK="$SCRIPT_DIR/../build/spk/pack-spk.sh"
 [ -f "$BUILD_SPK" ] || { echo "✗ 未找到 pack-spk.sh: $BUILD_SPK" >&2; exit 1; }
 
-WORK="$(mktemp -d)"
+WORK="$(TMPDIR=/tmp mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 INST="$WORK/installer.sh"
 

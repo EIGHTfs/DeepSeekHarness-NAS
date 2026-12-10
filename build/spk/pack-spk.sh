@@ -238,7 +238,7 @@ printf '{}' > "$ASSEMBLE/conf/resource"
 mkdir -p "$ASSEMBLE/scripts"
 cat > "$ASSEMBLE/scripts/installer" <<'INSTALLER_EOF'
 #!/bin/sh
-PACKAGE_NAME="$SYNOPKG_PKGNAME"
+PACKAGE_NAME="${SYNOPKG_PKGNAME:-__APP_NAME__}"
 PACKAGE_BASE="/var/packages/${PACKAGE_NAME}/target"
 PACKAGE_SSS="/var/packages/${PACKAGE_NAME}/scripts/start-stop-status"
 PKG_VAR_DIR="/var/packages/${PACKAGE_NAME}/var"
