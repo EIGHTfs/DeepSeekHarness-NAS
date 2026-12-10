@@ -50,15 +50,27 @@ run_scenario() {
   echo '{"port": "30800"}' > "$pkgbase/ui/config"
   [ -n "$hist" ] && printf '%s\n' "$hist" > "$spkvar/0.2.0-rc.2/ports"
 
+  local rc=0
   (
     . "$INST"
+    # 断言：函数真的被定义了（否则后面「文件没变」会被误读成「端口取错」）
+    declare -F apply_wizard_ports >/dev/null || { echo "✗ installer 未定义 apply_wizard_ports"; exit 90; }
+    # 完全沙箱化：SPK_ROOT 指到临时目录，保证测试**绝不**触碰已安装套件
+    export SPK_ROOT="$WORK/spkroot"
     export PACKAGE_NAME=DeepSeekHarness-NAS PACKAGE_BASE="$pkgbase" PKG_VAR_DIR="$spkvar"
     pkg_version_resolved() { echo 0.2.0-rc.2; }
     [ -n "$wz_proxy" ] && export wizard_proxy_port="$wz_proxy"
     [ -n "$wz_dsh" ] && export wizard_dsh_port="$wz_dsh"
     [ -n "$wz_container" ] && export wizard_container_port="$wz_container"
     apply_wizard_ports
-  ) >"$WORK/$name-installer.log" 2>&1
+  ) >"$WORK/$name-installer.log" 2>&1 || rc=$?
+
+  # 执行失败必须单独报出来：以前这里不取 rc，函数没跑也会被当成「端口不对」
+  if [ "$rc" != "0" ]; then
+    echo "  ✗ $name: installer 执行失败 rc=$rc" >&2
+    sed 's/^/      /' "$WORK/$name-installer.log" >&2 2>/dev/null || true
+    return 1
+  fi
 
   local got_ui
   got_ui="$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*"\([0-9]*\)".*/\1/p' "$pkgbase/ui/config" 2>/dev/null)"

@@ -326,7 +326,11 @@ apply_wizard_ports() {
   # ── 无条件同步门户入口端口（ui/config 的 port 字段，打包期静态生成）──────
   # DSM 桌面套件图标的「打开」用它；不同步则门户恒指打包默认端口。
   # INFO 带 reloadui="yes"，DSM 会重载 UI。
-  for _ui in "/var/packages/${PACKAGE_NAME}/ui/config" "${PACKAGE_BASE}/ui/config"; do
+  # 套件根可注入（默认就是生产路径，行为不变）：测试要能在沙箱里跑，否则
+  #   ① 本地跑测试会真的改到已安装套件的门户端口（副作用打在生产安装上）；
+  #   ② 沙箱与生产的存在与否不同，同一段逻辑在本地和 CI 走出不同分支。
+  local _spk_root="${SPK_ROOT:-/var/packages}"
+  for _ui in "${_spk_root}/${PACKAGE_NAME}/ui/config" "${PACKAGE_BASE}/ui/config"; do
     if [ -f "$_ui" ]; then
       sed -i "s/\"port\"[[:space:]]*:[[:space:]]*\"[0-9]*\"/\"port\": \"${_PP}\"/" "$_ui" 2>/dev/null || true
       echo "[installer] 门户端口已同步: $_ui → ${_PP}" >&2
