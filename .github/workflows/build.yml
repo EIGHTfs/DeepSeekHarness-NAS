@@ -235,6 +235,22 @@ jobs:
           done
           [ "$fail" = "0" ] || { echo "✗ 守卫套件有失败项"; exit 1; }
 
+      # 测试套件：跑 test/ 下的脚本测试（全量 8 个约 3 秒，成本可忽略）。
+      #   为什么必须进 CI：这些测试此前只在本地手动跑，CI 完全不执行 ——
+      #   于是「计划输出字段与 workflow 期望不一致」这类契约断裂只能等到真机构建
+      #   连续失败才被发现（代价：十几轮无人值守构建空转）。
+      - name: 测试套件（test/）
+        shell: bash
+        run: |
+          set -uo pipefail
+          fail=0
+          for suite in test/*.test.sh test/test-*.sh; do
+            [ -f "$suite" ] || continue
+            echo "── $suite"
+            timeout 180 bash "$suite" || { echo "   ✗ $(basename "$suite") 失败"; fail=1; }
+          done
+          [ "$fail" = "0" ] || { echo "✗ 测试套件有失败项"; exit 1; }
+
   # ── 公共 target（缓存命中则跳过编译，约 2 分钟）─────────────────────────────
   # ── 公共 target：两个架构各一个显式 job ───────────────────────────────────
   #   为什么不用 matrix：GitHub 的 **job 级 if 不支持 matrix 上下文**（实测 422），
@@ -360,7 +376,10 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: matrix.changed && matrix.publish == 'release'
         with:
-          name: platform-${{ matrix.name }}
+          # 名字里必须带架构：同一 run 内双架构会各跑一次同名平台（spk 出现两次），
+          #   不带 arch 就是同名 artifact 冲突 → 后上传的那个直接失败。
+          #   发布侧用 pattern: platform-* 全量下载，改名不影响汇总。
+          name: platform-${{ matrix.name }}-${{ matrix.arch }}
           path: dist/
           retention-days: 7
           if-no-files-found: error
@@ -368,7 +387,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: matrix.changed && matrix.publish == 'registry'
         with:
-          name: image-ref-${{ matrix.name }}-${{ needs.plan-platforms.outputs.arch }}
+          name: image-ref-${{ matrix.name }}-${{ matrix.arch }}
           path: dist/image-ref-*.txt
           retention-days: 3
           if-no-files-found: error
@@ -478,9 +497,11 @@ jobs:
           echo "SPK_STATUS=success" >> "$GITHUB_ENV"
           echo "SPK_DESC=源码链路" >> "$GITHUB_ENV"
           echo "FPK_SOURCE_STATUS=success" >> "$GITHUB_ENV"
-          echo "FPK_SOURCE_DESC=源码构建,${{ needs.plan-platforms.outputs.arch == 'arm64' && 'arm' || 'x86' }}" >> "$GITHUB_ENV"
+          # arch=both 时本 job 汇总的是两个架构的产物 → 描述写成 x86+arm，
+          #   不能只按 arm64 与否二选一（否则双架构 Release 会标成 x86）。
+          echo "FPK_SOURCE_DESC=源码构建,${{ needs.plan-platforms.outputs.arch == 'both' && 'x86+arm' || (needs.plan-platforms.outputs.arch == 'arm64' && 'arm' || 'x86') }}" >> "$GITHUB_ENV"
           echo "FPK_NPM_STATUS=skipped" >> "$GITHUB_ENV"
-          echo "FPK_NPM_DESC=npm 链路,${{ needs.plan-platforms.outputs.arch == 'arm64' && 'arm' || 'x86' }}" >> "$GITHUB_ENV"
+          echo "FPK_NPM_DESC=npm 链路,${{ needs.plan-platforms.outputs.arch == 'both' && 'x86+arm' || (needs.plan-platforms.outputs.arch == 'arm64' && 'arm' || 'x86') }}" >> "$GITHUB_ENV"
           if ls dist-main/* >/dev/null 2>&1; then
             echo "dist_main_SHA<<EOF" >> "$GITHUB_ENV"
             (cd dist-main && sha256sum *) 2>/dev/null >> "$GITHUB_ENV" || true

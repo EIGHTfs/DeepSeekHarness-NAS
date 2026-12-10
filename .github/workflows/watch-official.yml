@@ -104,14 +104,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          # ★ 必须【两种架构都派发】（真机 bug ✗）
-          #   原来只发 {"ref":"main"} ✗ → arch 用默认 x86_64 ✗ → 自动构建永远只出 x86 ✗，
-          #   新版本 Release 里没有 ARM 包 ✗（实测某 rc 版只有 2 个 x86 资产 ✗）
-          #   build.yml 并发组已按架构隔离（group: <workflow>-<arch>）✓ → 两次派发不互相取消 ✓
-          for ARCH in x86_64 arm64; do
-          curl -sS -o /dev/null -w "  触发构建($ARCH) HTTP %{http_code}\n" -X POST \
+          # ★ 一次派发、arch=both（双架构在同一个 run 内完成）
+          #   必须同 run：镜像的 amd64/arm64 两份如果分在两条独立 run 里构建，各自的
+          #   manifest job 只能看到自己那个架构的 tag → 永远判「单架构，跳过合并」
+          #   → 合并 tag 永远不会出现。arch=both 由 build.yml 内部拆成两个 target job
+          #   并行跑，pack 用「平台 × 架构」矩阵，最后在同一 run 里合并 manifest。
+          curl -sS -o /dev/null -w "  触发构建(both) HTTP %{http_code}\n" -X POST \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/dispatches" \
-            -d "{\"ref\":\"main\",\"inputs\":{\"arch\":\"$ARCH\",\"dsh_tag\":\"${{ steps.decide.outputs.tag }}\"}}"
-          done
+            -d "{\"ref\":\"main\",\"inputs\":{\"arch\":\"both\",\"dsh_tag\":\"${{ steps.decide.outputs.tag }}\"}}"
