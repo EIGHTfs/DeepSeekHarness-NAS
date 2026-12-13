@@ -431,9 +431,14 @@ jobs:
           docker manifest inspect "${base}-arm64" >/dev/null 2>&1 && have_arm64=1 || true
           if [ "$have_amd64" = 1 ] && [ "$have_arm64" = 1 ]; then
             docker buildx imagetools create -t "${base}" "${base}-amd64" "${base}-arm64"
+            # 别名 tag：alpha/beta/rc 各有滚动别名，GA（无阶段后缀）用 latest。
+            #   rc 之前落入 * 分支只建 latest、没有 rc 别名 —— 补上，让
+            #   `docker pull ...:rc` 能跟 rc 序列（与 alpha/beta 行为一致）。
+            #   一个版本只建一个别名（rc 建 rc 不建 latest），避免语义混淆。
             case "$ver" in
               *-alpha*) docker buildx imagetools create -t "${REGISTRY}/${IMAGE}:alpha" "${base}-amd64" "${base}-arm64" ;;
               *-beta*)  docker buildx imagetools create -t "${REGISTRY}/${IMAGE}:beta"  "${base}-amd64" "${base}-arm64" ;;
+              *-rc*)    docker buildx imagetools create -t "${REGISTRY}/${IMAGE}:rc"    "${base}-amd64" "${base}-arm64" ;;
               *)        docker buildx imagetools create -t "${REGISTRY}/${IMAGE}:latest" "${base}-amd64" "${base}-arm64" ;;
             esac
             echo "✓ 已合并 ${base}"
