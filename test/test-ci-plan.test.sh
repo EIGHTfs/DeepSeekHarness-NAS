@@ -84,5 +84,14 @@ grep -q 'name: platform-${{ matrix.name }}-${{ matrix.arch }}' "$WF" \
   && chk_ok "build.yml：平台 artifact 名带架构（避免双架构同名冲突）" \
   || chk_bad "build.yml：平台 artifact 名缺架构，双架构会撞名"
 
+# ⑫ manifest 版本解析：取第一行不能用 `| head -1`（多文件时 SIGPIPE + set -e → rc=141）
+WF="$ROOT/.github/workflows/build.yml"
+grep -q "sed -n '1p' refs/image-ref" "$WF" \
+  && chk_ok "manifest 用 sed 取首行（不触发 SIGPIPE）" \
+  || chk_bad "manifest 仍用 head -1 或其他会 SIGPIPE 的写法"
+if grep -q 'cat refs/image-ref-\*.txt.*| head -1' "$WF"; then
+  chk_bad "发现 cat|head -1（多文件+set -e 必挂）"
+fi
+
 echo "═══ 结果: $PASS 通过 / $FAIL 失败 ═══"
 [ "$FAIL" = "0" ] || exit 1

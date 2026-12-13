@@ -404,7 +404,12 @@ jobs:
           set -euo pipefail
           # 版本从 build-image.sh 落下的 IMAGE_REF 取（形如 ghcr.io/ns/name:<版本>-amd64），
           #   不靠猜 tag 格式，也不依赖 spk 平台本次是否构建
-          ref="$(cat refs/image-ref-*.txt 2>/dev/null | head -1)"
+          # 用 sed 取第一行，不能用 `| head -1`：
+          #   head 读到一行就关闭管道，cat 写第二批内容时收到 SIGPIPE 被杀（rc=141），
+          #   在 set -e 下会让整步失败 —— 实测某次构建两个架构的 image-ref 合并后，
+          #   manifest 的「计算版本」就死于这个 141（Release 与四个包却都成功）。
+          #   sed -n 1p 会读完整个输入再挑第一行，不产生 SIGPIPE。
+          ref="$(sed -n '1p' refs/image-ref-*.txt 2>/dev/null)"
           [ -n "$ref" ] || { echo "✗ 没拿到镜像引用"; exit 1; }
           ver="$(printf '%s' "$ref" | sed -E 's/.*:([^-]+(-[a-z]+\.[0-9]+)?)-(amd64|arm64)$/\1/')"
           [ -n "$ver" ] || { echo "✗ 无法从 $ref 解析版本"; exit 1; }
