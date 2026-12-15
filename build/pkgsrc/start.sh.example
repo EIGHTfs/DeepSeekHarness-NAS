@@ -1806,6 +1806,72 @@ cmd_fix_owner() {
   return 1
 }
 
+# ── 新版本首次启动：继承上一版本的整个 .dsh（可关）─────────────────────────
+# 背景：数据按版本目录隔离，升级后新版本拿到的是一份空数据目录，用户看到「配置/会话都没了」。
+#   这里在新版本**第一次启动**时，把上一版本的 .dsh 整体复制过来。
+#   · 只复制、不移动：旧版本的数据原样保留（可回滚、可对照），新副本坏了删掉重来即可；
+#   · 优先 cp --reflink=auto：btrfs/XFS 支持写时复制 → 秒级完成且几乎不占空间；不支持时自动退化为普通复制；
+#   · 判定「第一次启动」= 当前版本 .dsh 不存在或为空 且 没有 .dsh-inherited 标记
+#     （标记写在 .dsh 外面：用户删 .dsh 想重置时不会被反复继承）；
+#   · 复制先写 .dsh.tmp-<pid>，成功后再改名；失败清理临时目录并继续启动（不阻塞）。
+#   · 关掉：DSH_AUTO_INHERIT=0；指定源：DSH_AUTO_INHERIT_FROM=<版本目录名>。
+inherit_previous_dsh_home() {
+  [ "${DSH_AUTO_INHERIT:-1}" = "0" ] && return 0
+  local marker="$DSH_HOME_PARENT/.dsh-inherited"
+  [ -e "$marker" ] && return 0
+  if [ -d "$DSH_HOME_DIR" ] && [ -n "$(ls -A "$DSH_HOME_DIR" 2>/dev/null)" ]; then
+    return 0
+  fi
+  local src="" d
+  if [ -n "${DSH_AUTO_INHERIT_FROM:-}" ]; then
+    d="$DSH_PKG_VAR_ROOT/${DSH_AUTO_INHERIT_FROM}/.dsh"
+    [ -d "$d" ] && [ "$d" != "$DSH_HOME_DIR" ] && src="$d"
+  else
+    # 排除当前版本，按版本号排序（sort -V）取最大的那个非空 .dsh —— 与 start-stop-status
+    #   找 ports 版本目录的口径一致（版本号最大者为准，不看目录 mtime）。
+    while IFS= read -r d; do
+      [ -d "$d" ] || continue
+      [ "$d" = "$DSH_HOME_DIR" ] && continue
+      [ -n "$(ls -A "$d" 2>/dev/null)" ] || continue
+      src="$d"
+    done < <(ls -1d "$DSH_PKG_VAR_ROOT"/*/.dsh 2>/dev/null | sort -V)
+  fi
+  [ -n "$src" ] || return 0
+  [ -n "$(ls -A "$src" 2>/dev/null)" ] || return 0
+
+  local tmp="$DSH_HOME_PARENT/.dsh.tmp-$$" ok=0
+  rm -rf -- "$tmp" 2>/dev/null || true
+  mkdir -p "$tmp" 2>/dev/null || return 0
+  if cp -a --reflink=auto "$src/." "$tmp/" 2>/dev/null; then
+    ok=1
+  else
+    rm -rf -- "$tmp" 2>/dev/null || true
+    mkdir -p "$tmp" 2>/dev/null || true
+    cp -a "$src/." "$tmp/" 2>/dev/null && ok=1
+  fi
+  if [ "$ok" != "1" ]; then
+    rm -rf -- "$tmp" 2>/dev/null || true
+    echo "  [inherit] 继承数据失败（不影响启动）: 源 $src" >&2
+    return 0
+  fi
+  if [ -d "$DSH_HOME_DIR" ]; then
+    rmdir "$DSH_HOME_DIR" 2>/dev/null || true
+  fi
+  if [ ! -e "$DSH_HOME_DIR" ]; then
+    mv -- "$tmp" "$DSH_HOME_DIR" 2>/dev/null || ok=0
+  else
+    # 目标已存在且删不掉（如它是挂载点/绑定挂载）→ 把内容拷进去
+    cp -a "$tmp/." "$DSH_HOME_DIR/" 2>/dev/null && rm -rf -- "$tmp" 2>/dev/null || ok=0
+  fi
+  if [ "$ok" != "1" ]; then
+    echo "  [inherit] 落盘失败（不影响启动）" >&2
+    return 0
+  fi
+  chmod 600 "$DSH_HOME_DIR/.credentials.yaml" 2>/dev/null || true
+  printf '%s\n' "$src" > "$marker" 2>/dev/null || true
+  echo "  [inherit] 首次启动：已从 $(basename "$(dirname "$src")") 继承数据（$(ls -A "$DSH_HOME_DIR" 2>/dev/null | wc -l | tr -d ' ') 项）"
+}
+
 # ---------- start ----------
 cmd_start() {
   # pnpm storeDir 记录自愈：随包记录来自打包机，目标机可能不匹配 → 一切 pnpm 操作失败。
@@ -1888,6 +1954,8 @@ DSH_WRAPPER_EOF
     fi
     return 0
   fi
+  # 新版本首次启动：继承上一版本的 .dsh（只复制不移动；失败不阻塞）
+  inherit_previous_dsh_home
   echo "启动 DSH ..."
   # PATH 前置用户级 pnpm wrapper（如需 pnpm 插件安装）
   export PATH="$HOME/.local/bin:$PATH"

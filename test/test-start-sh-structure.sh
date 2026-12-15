@@ -75,5 +75,19 @@ PYEOF
 grep -q 'deps-need-restart' "$SRC" && chk_bad "仍有「催重启」标记（应静默）" || chk_ok "补包对用户无感（无催重启提示）"
 grep -q '启动前预检' "$SRC" && chk_bad "仍有阻塞式启动前预检" || chk_ok "启动不等待补包"
 
+# ⑫ 新版本首次启动自动继承上一版 .dsh（只复制不移动、可关、失败不阻塞）
+grep -q '^inherit_previous_dsh_home() {' "$SRC" && chk_ok "定义了 inherit_previous_dsh_home" || chk_bad "缺 inherit_previous_dsh_home"
+grep -q 'inherit_previous_dsh_home$' "$SRC" && chk_ok "cmd_start 里调用了它" || chk_bad "未在 cmd_start 调用"
+grep -q -- '--reflink=auto' "$SRC" && chk_ok "复制优先 reflink（btrfs 秒级" || chk_bad "没用 reflink"
+grep -q '.dsh-inherited' "$SRC" && chk_ok "有 .dsh-inherited 标记（只做一次）" || chk_bad "缺 .dsh-inherited 标记"
+grep -q 'DSH_AUTO_INHERIT' "$SRC" && chk_ok "有 DSH_AUTO_INHERIT 开关" || chk_bad "缺开关"
+python3 - "$SRC" <<'PYEOF'
+import sys
+src = open(sys.argv[1], encoding='utf-8').read()
+call = src.find('\n  inherit_previous_dsh_home\n')
+start = src.find('  echo "启动 DSH ..."')
+print('  ✓ 继承在启动 DSH 之前' if 0 < call < start else '  ✗ 继承不在启动之前（位置错）')
+PYEOF
+
 echo "═══ 结果: $PASS 通过 / $FAIL 失败 ═══"
 [ "$FAIL" -eq 0 ]
