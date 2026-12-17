@@ -4,6 +4,9 @@
 #  （build-common.sh 把 tools/pnpm（bin+dist+pnpm-bridge）打进 <实例>/pnpm）
 #  用法: pnpm <子命令> [参数...]
 #  说明: 用 DSH 实例自带 node 直接跑 pnpm.mjs（node 版本解耦，10/11 通用）
+#
+#  另外：在每次 pnpm 操作前对齐 storeDir（见下方 pnpm_fix_store 注释），
+#  并在 ERR_PNPM_UNEXPECTED_STORE 时自动修复后重试一次。
 # ============================================================
 set -u
 # 解析软链到真实文件路径（/usr/bin/pnpm → …/target/bin/pnpm）
@@ -30,6 +33,71 @@ find_node() {
 }
 NODE_BIN="$(find_node)" || { echo "[pnpm] 未找到 node，请先安装 Node.js" >&2; exit 1; }
 
+# ── pnpm storeDir 前置修复 ───────────────────────────────────────────────────
+# 为什么放在 pnpm 命令入口：
+#   升级 DSH 后数据目录换了版本（…/0.3.0-rc.1/.dsh → …/0.3.0-rc.3/.dsh），而
+#   profiles/*/node_modules/.modules.yaml 里记的 storeDir 还指向上一个版本的 store；
+#   pnpm 11 发现「记录中的 store」与「当前解析的 store」不一致时，直接报
+#   ERR_PNPM_UNEXPECTED_STORE，拒绝所有 add/install/remove 操作。
+#   start.sh 的 fix_pnpm_store_dir 能把它对齐（只改 pnpm-workspace.yaml 或删记录项，
+#   不下载、可回滚），但它以前只在进程启动时跑一次 —— 运行期（插件管理器点安装）报错
+#   时没人再修。插件管理器执行的是 PATH 里的 pnpm（就是本包装器），所以在这里做前置修复。
+#   只在真的改动时打印提示（"已一致"的噪声过滤掉）。
+pnpm_fix_store() {
+  [ -f "$DSH_DIR/start.sh" ] || return 0
+  local out
+  out="$(bash "$DSH_DIR/start.sh" fix-store 2>/dev/null || true)"
+  printf '%s\n' "$out" | grep -E '已修|⚠' >&2 2>/dev/null || true
+}
+
+# 跑一次 pnpm：stdout 直通；stderr 落临时文件（用来判定 ERR_PNPM_UNEXPECTED_STORE）
+run_pnpm_attempt() {
+  local errf="$1"; shift
+  "$NODE_BIN" "$DSH_DIR/pnpm/dist/pnpm.mjs" "$@" 2>"$errf"
+}
+
 # 用包内 node 跑 pnpm.mjs（把 HOME/PNPM 相关 env 置到可写位置，绕只读分区）
 export PNPM_HOME="${PNPM_HOME:-$HOME/.local/share/pnpm}"
-exec "$NODE_BIN" "$DSH_DIR/pnpm/dist/pnpm.mjs" "$@"
+
+# ① 前置：先对齐 storeDir（修复过会打一行提示；已一致则静默）
+pnpm_fix_store
+
+ERR1="$(mktemp "${TMPDIR:-/tmp}/dsh-pnpm-err1.XXXXXX" 2>/dev/null || echo "")"
+ERR2=""
+if [ -n "$ERR1" ]; then
+  run_pnpm_attempt "$ERR1" "$@"
+  rc=$?
+else
+  "$NODE_BIN" "$DSH_DIR/pnpm/dist/pnpm.mjs" "$@"
+  rc=$?
+fi
+
+# ② 若因 storeDir 不一致失败 → 修复后重试一次（只重试一次，避免死循环）
+if [ "$rc" -ne 0 ] && [ -n "$ERR1" ] && grep -q 'ERR_PNPM_UNEXPECTED_STORE' "$ERR1" 2>/dev/null; then
+  echo "[pnpm] 检测到 ERR_PNPM_UNEXPECTED_STORE（storeDir 记录与当前解析不一致）→ 自动修复后重试一次" >&2
+  pnpm_fix_store
+  ERR2="$(mktemp "${TMPDIR:-/tmp}/dsh-pnpm-err2.XXXXXX" 2>/dev/null || echo "")"
+  if [ -n "$ERR2" ]; then
+    run_pnpm_attempt "$ERR2" "$@"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      [ -s "$ERR2" ] && cat "$ERR2" >&2
+    else
+      # 重试仍失败：把原始错误（第一次）与重试输出都给用户
+      cat "$ERR1" >&2
+      cat "$ERR2" >&2
+    fi
+    rm -f "$ERR2" 2>/dev/null
+  else
+    "$NODE_BIN" "$DSH_DIR/pnpm/dist/pnpm.mjs" "$@"
+    rc=$?
+  fi
+elif [ "$rc" -eq 0 ] || [ -z "$ERR1" ]; then
+  [ -n "$ERR1" ] && [ -s "$ERR1" ] && cat "$ERR1" >&2
+elif [ "$rc" -ne 0 ]; then
+  # 普通失败（非 storeDir 问题）：照常把 stderr 给用户
+  cat "$ERR1" >&2
+fi
+
+[ -n "$ERR1" ] && rm -f "$ERR1" 2>/dev/null
+exit "$rc"

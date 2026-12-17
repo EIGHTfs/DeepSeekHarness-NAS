@@ -89,5 +89,13 @@ start = src.find('  echo "启动 DSH ..."')
 print('  ✓ 继承在启动 DSH 之前' if 0 < call < start else '  ✗ 继承不在启动之前（位置错）')
 PYEOF
 
+# ⑬ pnpm storeDir 诊断（check ⑧ 段 + self-check 摘要）与 pnpm 包装器前置修复
+grep -q '^store_dir_diag_one() {' "$SRC" && chk_ok "定义了 store_dir_diag_one" || chk_bad "缺 store_dir_diag_one"
+grep -q '⑧ pnpm storeDir' "$SRC" && chk_ok "check 有 ⑧ pnpm storeDir 段" || chk_bad "check 缺 storeDir 诊断段"
+grep -q 'STORE_DIR_MATCH' "$SRC" && chk_ok "self-check 输出 STORE_DIR_MATCH" || chk_bad "self-check 缺 storeDir 摘要"
+WRAP="$ROOT/scripts/pnpm"
+grep -q 'pnpm_fix_store' "$WRAP" && chk_ok "pnpm 包装器有前置 fix-store" || chk_bad "pnpm 包装器缺前置 fix-store"
+grep -q 'ERR_PNPM_UNEXPECTED_STORE' "$WRAP" && chk_ok "pnpm 包装器识别 ERR_PNPM_UNEXPECTED_STORE" || chk_bad "pnpm 包装器未识别 store 错误"
+
 echo "═══ 结果: $PASS 通过 / $FAIL 失败 ═══"
 [ "$FAIL" -eq 0 ]
