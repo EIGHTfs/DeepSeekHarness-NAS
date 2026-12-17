@@ -59,7 +59,7 @@ python3 scripts/pkg-source.py --from-spk-dir /volume1/release --base-url http://
 
 ![套件中心里从本地套件源安装后的效果](https://raw.githubusercontent.com/EIGHTfs/DeepSeekHarness-NAS/main/docs/images/package-source-in-center.jpg)
 
-> 更新时套件中心可能提示「更新失败」或「卸载成功」，但更新实际已成功（旧版 DSH 运行中 → 提示「更新失败」；旧版未运行 → 提示「卸载成功」）。遇到这类提示先看套件当前版本与进程状态，确认已在新版本运行即可，不要重复安装或卸载。版本检查：`/var/packages/DeepSeekHarness-NAS/INFO` 的 `version`，与 `apps/cli/package.json` 的 version（形如 `0.3.0-rc.3`）。
+> 旧版本更新时套件中心可能误报「更新失败」或「卸载成功」（实际已更新成功）。该误报源于生命周期钩子把 `start.sh stop` 的输出冒泡给套件中心，已在打包脚本中修复（stop 输出改为写入 `${PACKAGE_BASE}/var/logs/start-stop-status.log`，不再进入 DSM 返回通道）。若仍在旧包上看到这类提示，先看套件当前版本与进程状态，确认已在新版本运行即可，不要重复安装或卸载。版本检查：`/var/packages/DeepSeekHarness-NAS/INFO` 的 `version`，与 `apps/cli/package.json` 的 version（形如 `0.3.0-rc.3`）。
 
 ### Docker 版的环境变量
 

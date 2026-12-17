@@ -97,5 +97,24 @@ WRAP="$ROOT/scripts/pnpm"
 grep -q 'pnpm_fix_store' "$WRAP" && chk_ok "pnpm 包装器有前置 fix-store" || chk_bad "pnpm 包装器缺前置 fix-store"
 grep -q 'ERR_PNPM_UNEXPECTED_STORE' "$WRAP" && chk_ok "pnpm 包装器识别 ERR_PNPM_UNEXPECTED_STORE" || chk_bad "pnpm 包装器未识别 store 错误"
 
+# ⑭ spk 升级/卸载不得把 start.sh stop 的文案冒泡给 DSM（"更新失败/卸载成功"假提示）
+SPK="$ROOT/build/spk/pack-spk.sh"
+python3 - "$SPK" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1], encoding='utf-8').read()
+m = re.search(r'\nstop\(\) \{(.*?)\n\}', src, re.S)
+body = m.group(1) if m else ''
+# 把续行符（行尾 \ + 换行）合并成单行再判断，避免重定向写在下一行被误判为未重定向
+body = re.sub(r'\\\n', ' ', body)
+calls = [ln.strip() for ln in body.splitlines() if 'START_SCRIPT' in ln and ' stop' in ln]
+ok = bool(calls) and all(('>>' in ln or '>/dev/null' in ln) for ln in calls)
+if ok:
+    print('  ✓ stop() 内 start.sh stop 输出已重定向（不冒泡 DSM）')
+    sys.exit(0)
+print('  ✗ stop() 内 start.sh stop 输出未重定向（会误报）: %s' % calls)
+sys.exit(1)
+PYEOF
+if [ $? -eq 0 ]; then chk_ok "spk stop 输出不冒泡 DSM"; else chk_bad "spk stop 输出仍会冒泡 DSM"; fi
+
 echo "═══ 结果: $PASS 通过 / $FAIL 失败 ═══"
 [ "$FAIL" -eq 0 ]
