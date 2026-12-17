@@ -476,7 +476,14 @@ fi
 
 
 stop() {
-  "${START_SCRIPT}" stop --proxy-port "$PROXY_PORT" --dsh-port "$DSH_PORT" --container-port "$CONTAINER_PORT" 2>/dev/null || true
+  # ★ start.sh stop 的 stdout（"DSH 未运行"/"已卸载"/"DSH 已停止"）会被 DSM 套件中心
+  #   当成生命周期钩子的状态提示原样弹给用户：升级流程必经 preupgrade/preuninst，
+  #   于是「更新」也冒出「更新失败」/「卸载成功」的假提示（退出码其实都是 0，升级已成功）。
+  #   这些文字对排障有用，但绝不能进 DSM 的返回通道 →  stdout/stderr 一起留档到日志文件，
+  #   不再冒泡到套件中心。手动排障请查 ${PACKAGE_BASE}/var/logs/start-stop-status.log。
+  mkdir -p "${PACKAGE_BASE}/var/logs" 2>/dev/null || true
+  "${START_SCRIPT}" stop --proxy-port "$PROXY_PORT" --dsh-port "$DSH_PORT" --container-port "$CONTAINER_PORT" \
+    >> "${PACKAGE_BASE}/var/logs/start-stop-status.log" 2>&1 || true
   sleep 2
   # 按【端口】清理残留实例：
   #   旧实例父进程是 `node -e '<内联脚本>'`，按名字 pkill "start.sh" 匹配不到 ✗。
