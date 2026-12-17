@@ -354,6 +354,17 @@ cmd_self_check() {
   printf "DSH_HOME=%s\n" "$DSH_HOME_DIR"
   printf "NODE_BIN=%s\n" "$NODE_BIN"
   printf "ENTRY=%s\n" "$ENTRY"
+  # pnpm storeDir 诊断摘要（升级后插件安装报 ERR_PNPM_UNEXPECTED_STORE 的判据）
+  local _sd_p _sd_rec _sd_cur
+  for _sd_p in "$DSH_HOME_DIR"/profiles/*; do
+    [ -f "$_sd_p/node_modules/.modules.yaml" ] || continue
+    _sd_rec="$(sed -n 's/.*"storeDir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_sd_p/node_modules/.modules.yaml" | head -1)"
+    _sd_cur="$(sed -n 's/^storeDir:[[:space:]]*//p' "$_sd_p/pnpm-workspace.yaml" 2>/dev/null | head -1)"
+    [ -n "$_sd_cur" ] || _sd_cur="$DSH_HOME_PARENT/.local/share/pnpm/store/v11"
+    printf "STORE_DIR[%s]=%s\n" "$(basename "$_sd_p")" "$_sd_rec"
+    printf "STORE_DIR_RESOLVED[%s]=%s\n" "$(basename "$_sd_p")" "$_sd_cur"
+    if [ "$_sd_rec" = "$_sd_cur" ]; then printf "STORE_DIR_MATCH[%s]=yes\n" "$(basename "$_sd_p")"; else printf "STORE_DIR_MATCH[%s]=no\n" "$(basename "$_sd_p")"; fi
+  done
   case "$PKG_VERSION" in \__*__*|"") echo "[!] 版本未正确注入" >&2; return 1;; esac
   [ -x "$NODE_BIN" ] || { echo "[!] NODE_BIN 不可执行: $NODE_BIN" >&2; return 1; }
   [ -f "$ENTRY" ] || { echo "[!] ENTRY 不存在: $ENTRY" >&2; return 1; }
@@ -1573,6 +1584,39 @@ resolve_service_user() {
   id -un
 }
 
+# ── pnpm storeDir 诊断（只读）───────────────────────────────────────────────
+# 升级后插件安装报 ERR_PNPM_UNEXPECTED_STORE 的根因：.modules.yaml 里记的 storeDir
+# 与 pnpm 当前解析的 store 不一致。这里只读地把三样打出来：
+#   .modules.yaml 记录的 store / pnpm 当前解析的 store / 旧 store 是否还在。
+store_dir_diag_one() {
+  local dir="$1" my rec ws cur resolved default_store
+  my="$dir/node_modules/.modules.yaml"
+  [ -f "$my" ] || return 0
+  rec="$(sed -n 's/.*"storeDir"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$my" | head -1)"
+  [ -n "$rec" ] || return 0
+  ws="$dir/pnpm-workspace.yaml"
+  cur=""
+  [ -f "$ws" ] && cur="$(sed -n 's/^storeDir:[[:space:]]*//p' "$ws" | head -1)"
+  default_store="$DSH_HOME_PARENT/.local/share/pnpm/store/v11"
+  if [ -n "$cur" ]; then resolved="$cur"; else resolved="$default_store"; fi
+  echo "   $dir"
+  echo "     .modules.yaml 记录的 store : $rec"
+  echo "     pnpm 当前解析的 store     : $resolved"
+  if [ "$rec" = "$resolved" ]; then
+    echo "     ✓ 一致"
+  else
+    if [ -d "$rec" ]; then
+      echo "     ✗ 不一致（旧 store 存在 → 修复会对齐回旧 store）"
+    else
+      echo "     ✗ 不一致（旧 store 不存在 → 修复会移除记录项，改用默认 store）"
+    fi
+    echo "       修复: ./start.sh fix-store"
+    rc=1
+  fi
+  _sd_found=1
+  return 0
+}
+
 cmd_check() {
   local rc=0 me mgroup
   me="$(resolve_service_user)"
@@ -1761,6 +1805,18 @@ cmd_check() {
   else
     echo "   ⚠ 未找到 profiles 目录，跳过钩子扫描"
   fi
+  # ⑧ pnpm storeDir（升级后插件安装报 ERR_PNPM_UNEXPECTED_STORE 的根因）
+  echo "⑧ pnpm storeDir 一致性（升级后插件安装报 ERR_PNPM_UNEXPECTED_STORE 的根因）"
+  local _sd_dir _sd_found=0
+  store_dir_diag_one "$DSH_DIR"
+  if [ -n "${DSH_HOME_DIR:-}" ]; then
+    store_dir_diag_one "$DSH_HOME_DIR"
+    for _sd_dir in "$DSH_HOME_DIR"/profiles/*; do
+      [ -d "$_sd_dir" ] && store_dir_diag_one "$_sd_dir"
+    done
+  fi
+  [ "$_sd_found" = 1 ] || echo "   - 未发现 pnpm 状态文件（node_modules/.modules.yaml），跳过"
+  echo
   echo
   echo "═══════════════════════════════════════"
   if [ "$rc" = 0 ]; then echo "自检结果: 无致命项"; else echo "自检结果: 存在致命项（见上方 ✗）"; fi
