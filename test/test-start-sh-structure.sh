@@ -116,5 +116,15 @@ sys.exit(1)
 PYEOF
 if [ $? -eq 0 ]; then chk_ok "spk stop 输出不冒泡 DSM"; else chk_bad "spk stop 输出仍会冒泡 DSM"; fi
 
+# ⑮ dsh CLI 入口：root 调用降权到套件身份；安装/升级钩子以 root 重写 /usr/bin/dsh
+grep -q '^install_dsh_wrapper() {' "$SRC" && chk_ok "install_dsh_wrapper 在顶层（install-cli 能调到）" || chk_bad "install_dsh_wrapper 不在顶层"
+grep -q '^install_cli_commands() {' "$SRC" && chk_ok "定义了 install_cli_commands" || chk_bad "缺 install_cli_commands"
+grep -q '^cmd_install_cli() {' "$SRC" && chk_ok "定义了 cmd_install_cli" || chk_bad "缺 cmd_install_cli"
+grep -q 'install-cli) cmd_install_cli' "$SRC" && chk_ok "命令分发有 install-cli" || chk_bad "分发缺 install-cli"
+grep -q 'su -s /bin/sh' "$SRC" && chk_ok "wrapper 在 root 调用时 su 降到套件身份" || chk_bad "wrapper 缺 root 降权"
+grep -q 'id -u "$svc_user"' "$SRC" && chk_ok "su 前校验套件用户存在" || chk_bad "缺套件用户存在校验"
+grep -q '"action": "postinst"' "$ROOT/build/pkgsrc/conf/privilege" && chk_ok "privilege 给 postinst 设了 run-as root" || chk_bad "privilege 缺 ctrl-script"
+grep -q 'install-cli' "$SPK" && chk_ok "安装钩子调用 start.sh install-cli" || chk_bad "安装钩子没调用 install-cli"
+
 echo "═══ 结果: $PASS 通过 / $FAIL 失败 ═══"
 [ "$FAIL" -eq 0 ]

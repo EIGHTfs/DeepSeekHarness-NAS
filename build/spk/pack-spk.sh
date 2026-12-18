@@ -355,6 +355,8 @@ EOF
   for _ui in "${_spk_root}/${PACKAGE_NAME}/ui/config" "${PACKAGE_BASE}/ui/config"; do
     if [ -f "$_ui" ]; then
       sed -i "s/\"port\"[[:space:]]*:[[:space:]]*\"[0-9]*\"/\"port\": \"${_PP}\"/" "$_ui" 2>/dev/null || true
+      # postinst 以 root 跑时 sed -i 会把属主换成 root → 改回套件用户（服务侧要能再写）
+      chown "${PACKAGE_NAME}:system" "$_ui" 2>/dev/null || true
       echo "[installer] 门户端口已同步: $_ui → ${_PP}" >&2
     fi
   done
@@ -367,9 +369,11 @@ fix_ownership() {
   chown -R "${PACKAGE_NAME}:system" "${PKG_VAR_DIR}" 2>/dev/null || true
 }
 
+# CLI 入口：交给 start.sh install-cli 安装（dsh wrapper + pnpm 软链）。
+#   postinst/postupgrade 在 conf/privilege 的 ctrl-script 里设了 run-as root，才写得了 /usr/bin；
+#   其它钩子（package 身份）调用时只会落到 $HOME/.local/bin。
 link_dsh_cmd() {
-  mkdir -p /usr/local/bin
-  ln -sfn "${PACKAGE_BASE}/bin/dsh" /usr/local/bin/dsh 2>/dev/null || true
+  bash "${PACKAGE_BASE}/start.sh" install-cli >/dev/null 2>&1 || true
 }
 
 preinst() { exit 0; }
