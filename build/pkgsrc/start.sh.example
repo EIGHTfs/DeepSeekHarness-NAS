@@ -1254,7 +1254,9 @@ code{padding:.1rem .4rem;background:#f0f1f3;border-radius:4px;font-size:.9em}
           if (body.includes('<head>')) body = body.replace('<head>', `<head>${polyfill}`);
           else body = polyfill + body;
           const resHeaders = { ...proxyRes.headers };
-          delete resHeaders['content-length'];
+          // 注入 polyfill 后 body 已整体缓冲并重算 content-length：必须去掉上游的 transfer-encoding。
+          //   否则响应同时带这两个互斥头（RFC 9112），严格客户端 / 反代会以解析错误或 502 拒绝。
+          delete resHeaders['transfer-encoding'];
           resHeaders['content-length'] = Buffer.byteLength(body, 'utf-8');
           resHeaders['cache-control'] = 'no-store, no-cache, must-revalidate';
           resHeaders['pragma'] = 'no-cache';
