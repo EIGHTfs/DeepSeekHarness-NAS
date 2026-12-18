@@ -1872,6 +1872,8 @@ cmd_fix_owner() {
 #   · 判定「第一次启动」= 当前版本 .dsh 不存在或为空 且 没有 .dsh-inherited 标记
 #     （标记写在 .dsh 外面：用户删 .dsh 想重置时不会被反复继承）；
 #   · 复制先写 .dsh.tmp-<pid>，成功后再改名；失败清理临时目录并继续启动（不阻塞）。
+#   · 源（默认）：排除当前版本后 <版本>/ports 的 mtime 最新的版本目录（= 最近一次安装的版本）；
+#     没有 ports 的旧目录或并列时按版本号最大。
 #   · 关掉：DSH_AUTO_INHERIT=0；指定源：DSH_AUTO_INHERIT_FROM=<版本目录名>。
 inherit_previous_dsh_home() {
   [ "${DSH_AUTO_INHERIT:-1}" = "0" ] && return 0
@@ -1885,14 +1887,29 @@ inherit_previous_dsh_home() {
     d="$DSH_PKG_VAR_ROOT/${DSH_AUTO_INHERIT_FROM}/.dsh"
     [ -d "$d" ] && [ "$d" != "$DSH_HOME_DIR" ] && src="$d"
   else
-    # 排除当前版本，按版本号排序（sort -V）取最大的那个非空 .dsh —— 与 start-stop-status
-    #   找 ports 版本目录的口径一致（版本号最大者为准，不看目录 mtime）。
-    while IFS= read -r d; do
-      [ -d "$d" ] || continue
-      [ "$d" = "$DSH_HOME_DIR" ] && continue
-      [ -n "$(ls -A "$d" 2>/dev/null)" ] || continue
-      src="$d"
-    done < <(ls -1d "$DSH_PKG_VAR_ROOT"/*/.dsh 2>/dev/null | sort -V)
+    # 选「上一版」= 排除当前版本后 <版本>/ports 的 mtime 最新的版本目录：
+    #   ports 由安装/升级时的 postinst 写入，mtime 即该版本最后一次安装的时间，
+    #   比「版本号最大」更贴近升级前实际在用的那一版（降级后残留更高版本目录时不会选错）。
+    #   没有 ports 的旧目录 mtime 视为 0；mtime 并列时按 sort -V 的顺序取版本号大者。
+    #   选中的版本没有可继承的 .dsh 时，退回「版本号最大的非空 .dsh」。
+    local _best="" _cand _t _bt=-1
+    while IFS= read -r _cand; do
+      _cand="${_cand%/}"
+      [ -n "$_cand" ] || continue
+      [ "$_cand" = "$DSH_HOME_PARENT" ] && continue
+      _t="$(stat -c %Y "$_cand/ports" 2>/dev/null || echo 0)"
+      if [ "${_t:-0}" -ge "$_bt" ]; then _bt="${_t:-0}"; _best="$_cand"; fi
+    done < <(ls -1d "$DSH_PKG_VAR_ROOT"/*/ 2>/dev/null | sort -V)
+    if [ -n "$_best" ] && [ -n "$(ls -A "$_best/.dsh" 2>/dev/null)" ]; then
+      src="$_best/.dsh"
+    else
+      while IFS= read -r d; do
+        [ -d "$d" ] || continue
+        [ "$d" = "$DSH_HOME_DIR" ] && continue
+        [ -n "$(ls -A "$d" 2>/dev/null)" ] || continue
+        src="$d"
+      done < <(ls -1d "$DSH_PKG_VAR_ROOT"/*/.dsh 2>/dev/null | sort -V)
+    fi
   fi
   [ -n "$src" ] || return 0
   [ -n "$(ls -A "$src" 2>/dev/null)" ] || return 0

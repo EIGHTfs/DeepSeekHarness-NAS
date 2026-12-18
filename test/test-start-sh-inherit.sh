@@ -100,5 +100,18 @@ R5="$(setup 5)"
 run_inherit "$R5" DSH_AUTO_INHERIT_FROM=0.2.0-rc.2 >/dev/null 2>&1
 grep -q old-small "$R5/data/0.4.0-rc.1/.dsh/settings.yaml" 2>/dev/null && chk_ok "显式指定源生效" || chk_bad "显式指定源没生效"
 
+echo "═══ 场景七：按 ports 的 mtime 选源（不是版本号最大）═══"
+R6="$(setup 6)"
+printf 'PROXY_PORT=30800\n' > "$R6/data/0.3.0-rc.1/ports"
+printf 'PROXY_PORT=30800\n' > "$R6/data/0.2.0-rc.2/ports"
+touch -t 202612171200 "$R6/data/0.3.0-rc.1/ports"
+touch -t 202612181200 "$R6/data/0.2.0-rc.2/ports"
+run_inherit "$R6" >/dev/null 2>&1
+if grep -q old-small "$R6/data/0.4.0-rc.1/.dsh/settings.yaml" 2>/dev/null; then
+  chk_ok "ports mtime 最新的 0.2.0-rc.2 被选为源（不是版本号最大的 0.3.0-rc.1）"
+else
+  chk_bad "选源没按 ports mtime"
+fi
+
 echo "═══ 结果: $PASS 通过 / $FAIL 失败 ═══"
 [ "$FAIL" = "0" ] || exit 1

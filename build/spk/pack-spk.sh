@@ -299,6 +299,28 @@ setup_pkg_env() {
 apply_wizard_ports() {
   local VER="$(pkg_version_resolved)"
   local PORTS_FILE="${PKG_VAR_DIR}/${VER}/ports"
+  local _prev="" _pd _pt _best_t=-1 _pd_list=""
+  # 升级到新版本时新版本目录还没有 ports → 先沿用上一版的，避免下面直接写打包默认值把
+  #   用户改过的端口重置掉。上一版 = 除当前外 <版本>/ports 的 mtime 最新的版本目录
+  #   （= 最近一次安装的那一版；mtime 并列时按 sort -V 取版本号大者）。
+  #   用 here-doc 读列表而不是 for ... in $(ls)：路径含空格时 for 的拆词会把路径截断。
+  if [ ! -f "$PORTS_FILE" ]; then
+    _pd_list="$(ls -1d "${PKG_VAR_DIR}"/*/ 2>/dev/null | sort -V)"
+    while IFS= read -r _pd; do
+      _pd="${_pd%/}"
+      [ -n "$_pd" ] || continue
+      [ "$_pd" = "${PKG_VAR_DIR}/${VER}" ] && continue
+      [ -f "$_pd/ports" ] || continue
+      _pt="$(stat -c %Y "$_pd/ports" 2>/dev/null || echo 0)"
+      if [ "${_pt:-0}" -ge "$_best_t" ]; then _best_t="${_pt:-0}"; _prev="$_pd"; fi
+    done <<EOF
+$_pd_list
+EOF
+    if [ -n "$_prev" ]; then
+      mkdir -p "${PKG_VAR_DIR}/${VER}"
+      cp -f "$_prev/ports" "$PORTS_FILE" 2>/dev/null || true
+    fi
+  fi
   # 最终端口：① 历史 ports 文件（跨升级保留）→ ② 向导值覆盖 → ③ 打包默认兜底
   local _PP="" _DP="" _CP=""
   if [ -f "$PORTS_FILE" ]; then
@@ -399,6 +421,9 @@ cleanup_uninstall() {
 }
 
 preuninst() {
+  # 升级流程也会依次调 preuninst/postuninst（SYNOPKG_PKG_STATUS=UPGRADE）：那时绝不能跑
+  #   卸载清理 —— 会删配置软链、套件用户、dsh 软链，升级后还要靠它们（真卸载才清）。
+  [ "${SYNOPKG_PKG_STATUS:-}" != "UPGRADE" ] || exit 0
   # ★ 卸载时置标记 → start.sh stop 输出"已卸载"而不是"DSH 未运行"（避免无谓弹窗 ✗）
   DSH_UNINSTALLING=1 "${PACKAGE_SSS}" stop
   cleanup_uninstall
@@ -406,6 +431,7 @@ preuninst() {
 }
 
 postuninst() {
+  [ "${SYNOPKG_PKG_STATUS:-}" != "UPGRADE" ] || exit 0
   cleanup_uninstall
   exit 0
 }

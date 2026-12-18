@@ -58,10 +58,16 @@ PYEOF
 # run_scenario <场景名> <期望 ui port> <历史 ports 文件内容(可为空)> <wizard 三个值(可为空)>
 run_scenario() {
   local name="$1" expect_ui="$2" hist="$3" wz_proxy="$4" wz_dsh="$5" wz_container="$6"
+  local prev_ver="${7:-}" prev_ports="${8:-}"
   local pkgbase="$WORK/$name-pkgbase" spkvar="$WORK/$name-var"
   mkdir -p "$pkgbase/ui" "$spkvar/0.2.0-rc.2"
   echo '{"port": "30800"}' > "$pkgbase/ui/config"
   [ -n "$hist" ] && printf '%s\n' "$hist" > "$spkvar/0.2.0-rc.2/ports"
+  # 可选的「上一版」目录：用来验证升级到新版本时 ports 沿用（S4）
+  if [ -n "$prev_ver" ] && [ -n "$prev_ports" ]; then
+    mkdir -p "$spkvar/$prev_ver"
+    printf '%s\n' "$prev_ports" > "$spkvar/$prev_ver/ports"
+  fi
 
   local rc=0
   (
@@ -117,12 +123,16 @@ DSH_PORT=3081
 CONTAINER_PORT=3082" "" "" "" && pass=$((pass+1))
 run_scenario "S2 全新安装填向导3090" "3090" "" "3090" "3091" "3092" && pass=$((pass+1))
 run_scenario "S3 全新安装未填端口" "30800" "" "" "" "" && pass=$((pass+1))
+run_scenario "S4 升级到新版本：新版无 ports，沿用旧版自定义端口" "30999" "" "" "" "" \
+  "0.2.0-rc.1" "PROXY_PORT=30999
+DSH_PORT=30998
+CONTAINER_PORT=30997" && pass=$((pass+1))
 
 echo "──────────────────────────────"
-if [ "$pass" -eq 3 ]; then
-  echo "✅ 全部 3 个场景通过"
+if [ "$pass" -eq 4 ]; then
+  echo "✅ 全部 4 个场景通过"
   exit 0
 else
-  echo "❌ 通过 $pass/3" >&2
+  echo "❌ 通过 $pass/4" >&2
   exit 1
 fi
