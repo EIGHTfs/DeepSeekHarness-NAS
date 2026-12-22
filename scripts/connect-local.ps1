@@ -6,8 +6,12 @@ connect-local.ps1 —— 在 Windows 上建立到 NAS 的 SSH 本地转发，用
   直接访问 http://<NAS-IP>:<反代端口> 点登录会被平台拒绝；把端口转发到本机回环后，
   地址栏是 127.0.0.1，登录就能正常完成授权。日常不登录时用 API Key 即可，不需要本脚本。
 
+  隧道终点必须是 DSH 内部端口（DSH_PORT）：浏览器登录的 callbackOrigin 取自页面地址，
+  反代层会改写 Host 头，若隧道终点是反代端口，OAuth 回调会因 Host 不匹配而 404。
+
 用法（PowerShell）:
   .\connect-local.ps1 -NasHost <NAS-IP>
+  .\connect-local.ps1 -NasHost <NAS-IP> -RemoteDsh 3081 -LocalPort 31800   # 飞牛：显式指定 DSH 内部端口
   .\connect-local.ps1 -NasHost <NAS-IP> -NasUser root -SshPort 22 -LocalPort 31800
 
 参数:
@@ -16,7 +20,9 @@ connect-local.ps1 —— 在 Windows 上建立到 NAS 的 SSH 本地转发，用
   -SshPort    SSH 端口，默认 22
   -LocalPort  本机端口，缺省 = 从目标机读到的反代端口（被占用时换一个，例如 31800）
   -RemoteProxy      远端反代端口，缺省从目标机读取
+  -RemoteDsh        远端 DSH 内部端口（隧道终点），缺省从目标机 ports 文件的 DSH_PORT 读取
   -RemoteContainer  远端容器页端口，缺省从目标机读取
+  -DshToken         首次访问认证 token，缺省从目标机启动日志读取
   -NoBrowser  只建隧道、不自动打开浏览器
 
 结束：按 Enter 断开隧道。
@@ -28,7 +34,9 @@ param(
   [int]$SshPort = 22,
   [int]$LocalPort = 0,        # 0 = 用从目标机读到的反代端口（本机被占用时显式指定别的）
   [int]$RemoteProxy = 0,      # 0 = 从目标机读取
+  [int]$RemoteDsh = 0,        # 0 = 从目标机 ports 文件的 DSH_PORT 读取（隧道终点）
   [int]$RemoteContainer = 0,  # 0 = 从目标机读取
+  [string]$DshToken = '',     # 空 = 从目标机启动日志读取
   [switch]$NoBrowser
 )
 
@@ -51,21 +59,31 @@ function Test-LocalPortBusy([int]$Port) {
   }
 }
 
-# 端口发现：从目标机已装套件的 ports 文件读取，不写死在脚本里。
-# 端口文件随版本目录变化 → 扫描 /var/packages/*/var/*/ports 与 target/var/ports，取第一个含 PROXY_PORT 的。
-if ($RemoteProxy -eq 0 -or $RemoteContainer -eq 0) {
-  Write-Host "→ 从 $NasUser@$NasHost 读取端口…"
-  $remoteCmd = 'for f in /var/packages/*/var/*/ports /var/packages/*/target/var/ports; do [ -f "$f" ] || continue; if grep -q "^PROXY_PORT=" "$f" 2>/dev/null; then grep -E "^(PROXY_PORT|CONTAINER_PORT)=" "$f"; exit 0; fi; done; exit 1'
+# 端口发现：仅反代端口没给时探测群晖已知路径；显式给了就完全不碰硬编码路径。
+# 非群晖（飞牛等）用 -RemoteProxy/-RemoteDsh/-RemoteContainer 显式传，不依赖探测。
+if ($RemoteProxy -eq 0) {
+  Write-Host "→ 从 $NasUser@$NasHost 读取端口…（非群晖请显式传端口，不依赖探测）"
+  $remoteCmd = 'for f in /var/packages/*/var/*/ports /var/packages/*/target/var/ports; do [ -f "$f" ] || continue; if grep -q "^PROXY_PORT=" "$f" 2>/dev/null; then grep -E "^(PROXY_PORT|DSH_PORT|CONTAINER_PORT)=" "$f"; exit 0; fi; done; exit 1'
   $discovered = & ssh -p $SshPort -o BatchMode=yes -o ConnectTimeout=8 "$NasUser@$NasHost" $remoteCmd 2>$null
   if ($LASTEXITCODE -ne 0 -or -not $discovered) {
-    Write-Host '✗ 读不到目标机端口：请确认套件已安装，或用 -RemoteProxy/-RemoteContainer 显式指定' -ForegroundColor Red
+    Write-Host '✗ 读不到目标机端口：请显式传 -RemoteProxy/-RemoteDsh/-RemoteContainer' -ForegroundColor Red
     exit 1
   }
   $proxyLine = ($discovered | Select-String '^PROXY_PORT=').Line
+  $dshLine = ($discovered | Select-String '^DSH_PORT=').Line
   $containerLine = ($discovered | Select-String '^CONTAINER_PORT=').Line
-  if ($RemoteProxy -eq 0)     { $RemoteProxy = [int]($proxyLine -replace '^PROXY_PORT=', '') }
-  if ($RemoteContainer -eq 0) { $RemoteContainer = if ($containerLine) { [int]($containerLine -replace '^CONTAINER_PORT=', '') } else { $RemoteProxy } }
-  Write-Host "  反代端口=$RemoteProxy 容器页端口=$RemoteContainer"
+  $RemoteProxy = [int]($proxyLine -replace '^PROXY_PORT=', '')
+  if ($RemoteDsh -eq 0 -and $dshLine)       { $RemoteDsh = [int]($dshLine -replace '^DSH_PORT=', '') }
+  if ($RemoteContainer -eq 0 -and $containerLine) { $RemoteContainer = [int]($containerLine -replace '^CONTAINER_PORT=', '') }
+}
+if ($RemoteDsh -eq 0) { $RemoteDsh = $RemoteProxy }   # 没探测到/没显式给时退回反代端口
+if ($RemoteContainer -eq 0) { $RemoteContainer = $RemoteProxy }
+Write-Host "  反代端口=$RemoteProxy DSH 内部端口=$RemoteDsh 容器页端口=$RemoteContainer"
+
+# 首次访问 token（直连 DSH 内部端口需要）；显式传入优先，否则从目标机启动日志读
+if ([string]::IsNullOrWhiteSpace($DshToken)) {
+  $tokenCmd = 'for f in /var/packages/*/target/var/logs/start.log /volume1/@appdata/*/DeepSeekHarness-NAS.log /volume1/@appdata/*/*/DeepSeekHarness-NAS.log; do [ -f "$f" ] || continue; t=$(grep -oP "Token: \K\S+|token=\K[^ \r\n]+" "$f" 2>/dev/null | tail -1); [ -n "$t" ] && { echo "$t"; exit 0; }; done'
+  $DshToken = (& ssh -p $SshPort -o BatchMode=yes -o ConnectTimeout=8 "$NasUser@$NasHost" $tokenCmd 2>$null | Select-Object -Last 1).Trim()
 }
 if ($LocalPort -eq 0) { $LocalPort = $RemoteProxy }
 
@@ -81,12 +99,12 @@ $sshArgs = @(
   '-o', 'ExitOnForwardFailure=yes',
   '-o', 'ServerAliveInterval=30',
   '-p', "$SshPort",
-  '-L', "${LocalPort}:127.0.0.1:${RemoteProxy}",
+  '-L', "${LocalPort}:127.0.0.1:${RemoteDsh}",
   '-L', "${containerLocal}:127.0.0.1:${RemoteContainer}",
   "${NasUser}@${NasHost}"
 )
 
-Write-Host "→ 建立隧道：127.0.0.1:$LocalPort → $NasHost`:$RemoteProxy（经 $NasUser@$NasHost`:$SshPort）"
+Write-Host "→ 建立隧道：127.0.0.1:$LocalPort → $NasHost`:$RemoteDsh（DSH 内部端口，OAuth 回调需要）"
 $sshProcess = Start-Process -FilePath 'ssh' -ArgumentList $sshArgs -PassThru -WindowStyle Hidden
 
 try {
@@ -106,7 +124,14 @@ try {
   }
 
   $url = "http://127.0.0.1:$LocalPort/"
-  Write-Host "✓ 隧道就绪：$url（容器页：http://127.0.0.1:$containerLocal/）" -ForegroundColor Green
+  if (-not [string]::IsNullOrWhiteSpace($DshToken)) {
+    $url = "http://127.0.0.1:$LocalPort/?token=$DshToken"
+    Write-Host "✓ 隧道就绪（首次带 token 认证）：$url" -ForegroundColor Green
+    Write-Host '  认证成功后可直接用 http://127.0.0.1:<本机端口>/（cookie 已写入）'
+  } else {
+    Write-Host "✓ 隧道就绪：$url（未读到 token；若首次 401，请从目标机启动日志取 token 追加 ?token=）" -ForegroundColor Yellow
+  }
+  Write-Host "  （容器页：http://127.0.0.1:$containerLocal/）"
   Write-Host '  登录完成后不要关掉本窗口；按 Enter 结束隧道。'
 
   if (-not $NoBrowser) { Start-Process $url | Out-Null }
