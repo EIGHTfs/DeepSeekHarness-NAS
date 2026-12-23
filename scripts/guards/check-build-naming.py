@@ -145,12 +145,15 @@ def _build_chain_scripts():
     return chain
 
 
-def _check_exec_bits(v):
-    """④ .sh / .py 必须带可执行位。
+def _check_exec_bits(v, warnings):
+    """④ 构建链路脚本的可执行位：test/*.sh 仅警告，其余阻塞。
 
-    踩坑实录：build/release-note.sh 在仓库里是 644，CI 里 `./build/release-note.sh`
-    直接 Permission denied（exit 126）—— 当时 SPK/FPK 都已成功打出，却在生成 Release
-    文案时整条流水线失败。故在此断言；vendored 的 tools/ 不参与（第三方脚本不要求）。
+    build/release-note.sh 等脚本在 CI/workflow 里以 `./` 直接执行，缺 +x 会
+    Permission denied（exit 126）让整条流水线失败，故仍为阻塞项。
+    契约测试（test/*.sh）在 repo-hygiene.yml 里统一以 `bash "$suite"` 调用，
+    不依赖可执行位；CIFS/Windows/移动端新建文件默认 100644，若把它当阻塞项，
+    仅因一个测试缺 +x 就会在守卫阶段拦死所有自动构建。故降为警告。
+    vendored 的 tools/ 不参与（第三方脚本不要求）。
     """
     import subprocess as sp
     build_chain = _build_chain_scripts()
@@ -171,7 +174,11 @@ def _check_exec_bits(v):
         if path not in build_chain:
             continue
         if mode != "100755":
-            v.append("%s 缺少可执行位（%s）—— CI 里以 ./ 调用会 Permission denied" % (path, mode))
+            msg = "%s 缺少可执行位（%s）" % (path, mode)
+            if path.startswith("test/"):
+                warnings.append(msg + " —— 测试以 bash 调用不影响 CI，建议 git update-index --chmod=+x")
+            else:
+                v.append(msg + " —— CI 里以 ./ 调用会 Permission denied")
 
 
 def _check_syntax(v):
@@ -225,11 +232,12 @@ def main():
     堆在一个函数里，是为了让失败信息能对应到明确的一项，便于定位（本函数此前已长到 100+ 行）。
     """
     v = []
+    warnings = []
     listing = []
     _check_jobs(v, listing)
     _check_actions(v, listing)
     _check_build_scripts(v, listing)
-    _check_exec_bits(v)
+    _check_exec_bits(v, warnings)
     _check_syntax(v)
     _check_script_names(v, listing)
 
@@ -237,9 +245,14 @@ def main():
         for x in listing:
             print("  " + x)
 
+    if warnings:
+        print("⚠ 命名守卫警告（%d 项，不阻塞）：" % len(warnings))
+        for x in warnings:
+            print("   - " + x)
+
     # --json：给「提交前预处理」用的机器可读输出（插件会把本脚本当预处理命令）。
     #   契约（插件报错原文）：必须含 summary:{blocker,warning,notice,total}；
-    #   本脚本每条违规都是硬失败 → 全部计入 blocker。
+    #   执行位警告计入 warning 而非 blocker，其余违规计入 blocker。
     #   changed 三项固定为 0：本脚本只做检查、不改文件，如实声明「没有产生改动」。
     #   注意：插件会自动追加 --repo/--json，调用方不必再传（重复传会重复一遍）。
     if "--json" in sys.argv:
@@ -248,7 +261,8 @@ def main():
             "ok": not v,
             "checked": len(listing),
             "violations": v,
-            "summary": {"blocker": len(v), "warning": 0, "notice": 0, "total": len(v)},
+            "warnings": warnings,
+            "summary": {"blocker": len(v), "warning": len(warnings), "notice": 0, "total": len(v) + len(warnings)},
             "changed": {"added": 0, "modified": 0, "deleted": 0, "files": []},
         }, ensure_ascii=False))
         return 0 if not v else 1
