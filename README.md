@@ -2,6 +2,19 @@
 
 DeepSeek Harness（dsh）的 NAS 适配包：群晖 DSM `.spk` / 飞牛 fnOS `.fpk`，在 NAS 原生运行，无需容器。
 
+<details>
+<summary>目录</summary>
+
+- [功能](#功能)
+- [访问地址与端口](#访问地址与端口)
+- [安装与卸载](#安装与卸载)
+- [常用操作（start.sh）](#常用操作startsh)
+- [数据目录与版本隔离](#数据目录与版本隔离)
+- [排查](#排查)
+- [文档索引](#文档索引)
+
+</details>
+
 ## 功能
 
 | 功能 | 做什么 | 入口 |
@@ -26,7 +39,7 @@ DeepSeek Harness（dsh）的 NAS 适配包：群晖 DSM `.spk` / 飞牛 fnOS `.f
 
 ### 登录（OAuth）需要回环访问
 
-浏览器登录只接受回环来源（`127.0.0.1` / `localhost` / `[::1]`）。用 SSH 本地转发，端口由脚本从目标机读取；建好后在 `http://127.0.0.1:<端口>` 登录。不需要登录时用 API Key。
+浏览器登录只接受回环来源（`127.0.0.1` / `localhost` / `[::1]`）。用 SSH 本地转发，端口由脚本从目标机读取；建好后在 `http://127.0.0.1:<反代端口>` 登录。手机 Termux 可指定 DSH 内部端口：`LOCAL_PORT=<反代端口> REMOTE_DSH=<DSH_PORT> scripts/connect-local.sh <NAS-IP>`。不需要登录时用 API Key。
 
 ```bash
 scripts/connect-local.sh <NAS-IP>        # Linux / macOS；本机端口被占用时加 LOCAL_PORT=31800
@@ -60,7 +73,9 @@ python3 scripts/pkg-source.py --from-spk-dir /volume1/release --base-url http://
 
 ![套件中心里从本地套件源安装后的效果](https://raw.githubusercontent.com/EIGHTfs/DeepSeekHarness-NAS/main/docs/images/package-source-in-center.jpg)
 
-> 旧版本更新时套件中心可能误报「更新失败」或「卸载成功」（实际已更新成功）。该误报源于生命周期钩子把 `start.sh stop` 的输出冒泡给套件中心，已在打包脚本中修复。若仍在旧包上看到这类提示，先看套件当前版本与进程状态，确认已在新版本运行即可，不要重复安装或卸载。版本检查：`/var/packages/DeepSeekHarness-NAS/INFO` 的 `version`，与 `apps/cli/package.json` 的 version（形如 `0.3.0-rc.3`）。
+> 旧版本更新时套件中心可能误报「更新失败」或「卸载成功」（实际已更新成功）。该误报源于生命周期钩子把 `start.sh stop` 的输出冒泡给套件中心，已在打包脚本中修复。
+>
+> 若仍在旧包上看到这类提示，先看套件当前版本与进程状态，确认已在新版本运行即可，不要重复安装或卸载。版本检查：`/var/packages/DeepSeekHarness-NAS/INFO` 的 `version`，与 `apps/cli/package.json` 的 version。
 
 </details>
 
@@ -72,7 +87,7 @@ python3 scripts/pkg-source.py --from-spk-dir /volume1/release --base-url http://
 | `PUID` / `PGID` | 容器内运行用户，与宿主目录属主对齐（否则产出 root 文件） |
 | `UMASK` | 新建文件权限掩码，组共享常用 `0002` |
 | `PKG_VAR` | 数据根（容器里默认 `/data`）；`PKG_VERSION=current` 让数据目录不随镜像版本漂移 |
-| `DSH_ADVERTISE_URL` | 你实际访问的外部地址（如 `http://10.10.31.93:3090`），容器启动时用它打印认证链接 |
+| `DSH_ADVERTISE_URL` | 你实际访问的外部地址（如 `http://<NAS-IP>:<容器反代端口>`），容器启动时用它打印认证链接 |
 | `DSH_WORKSPACES_MANIFEST` | 挂载清单路径（默认 `/etc/dsh/workspaces.json`），把宿主目录接成 `/workspace/<名>` |
 
 </details>
