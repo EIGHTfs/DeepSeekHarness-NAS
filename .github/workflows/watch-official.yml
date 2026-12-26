@@ -4,7 +4,9 @@ name: Watch official DSH releases
 # 为什么用轮询：官方不会给我们发 webhook，轮询是唯一可行的自动对齐手段；代价极小 ——
 #   每 30 分钟一次 api.github.com 调用（实测 1~4 秒），且只在"确实需要构建"时才触发。
 # 判定是无状态的（不依赖任何额外存储），三个条件全部满足才触发：
-#   ① 官方最新 tag ≠ 本仓最新 Release tag（还没对齐）
+#   ① 本仓不存在「官方最新 tag」对应的 Release，或该 Release 四资产不齐套
+#      （不能拿 /releases/latest 与官方最新比：latest 按创建时间而非版本号，
+#       一旦发版顺序错乱就会永远不相等 → 反复构建同一个已发布的版本）
 #   ② 当前没有构建在跑（build.yml 是 cancel-in-progress: true，插队会把它取消掉）
 #   ③ 距最近一次【成功】构建 ≥ 6 小时（成功后暂停 6 小时）
 # 与 build.yml 的"方案 B（失败时自动学习依赖并入库 + 自动重建）"配套，形成无人值守闭环。
@@ -60,12 +62,21 @@ jobs:
             exit 0
           fi
 
-          # ② 本仓最新 Release tag = 上一次已构建并发布的版本
-          MINE="$(curl -sS --max-time 20 "${AUTH[@]}" "$API/releases/latest" \
-                  | python3 -c 'import sys,json;print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)"
-          echo "本仓已发布 tag: ${MINE:-（无 Release）}"
-          if [ "$OFFICIAL" = "$MINE" ]; then
-            echo "… 已与官方对齐（tag 相同）→ 无需构建"
+          # ② 精确检查「官方最新 tag」对应的 Release 在本仓是否已存在且四资产齐套。
+          #   /releases/tags/<tag> 对 draft 返回 404（草稿不算已对齐）；存在也不等于齐套
+          #   —— build.yml 支持部分成功发布，只有 1~2 个资产的 Release 仍需补齐。
+          #   资产齐套判据直接复用 check-release-assets.py --strict（唯一权威）。
+          REL_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "${AUTH[@]}" \
+                      "$API/releases/tags/$OFFICIAL" || echo 000)"
+          echo "本仓 Release $OFFICIAL 查询: HTTP $REL_CODE"
+          if [ "$REL_CODE" = "200" ]; then
+            if python3 scripts/guards/check-release-assets.py --repo "$GITHUB_REPOSITORY" --tag "$OFFICIAL" --strict; then
+              echo "… 本仓已有 $OFFICIAL 且四资产齐套 → 无需构建"
+              exit 0
+            fi
+            echo "… 本仓已有 $OFFICIAL 但资产不齐套 → 需要补齐"
+          elif [ "$REL_CODE" != "404" ]; then
+            echo "… 查询 Release 异常（HTTP $REL_CODE，网络/限流）→ 本次跳过，等下一轮"
             exit 0
           fi
 
@@ -91,7 +102,7 @@ jobs:
             fi
           fi
 
-          echo "… 判定：需要构建（官方 $OFFICIAL ≠ 本仓 $MINE，且已过 6 小时窗口）…"
+          echo "… 判定：需要构建（官方 $OFFICIAL 在本仓缺失或资产不齐，且已过 6 小时窗口）…"
           echo "need=yes" >> "$GITHUB_OUTPUT"
           # 把官方 tag 一起带出去：build.yml 的变化检测只看代码 diff，
           #   看不出「官方发了新版本」这件事；显式传 dsh_tag 才会触发全量构建

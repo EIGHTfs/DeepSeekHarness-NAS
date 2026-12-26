@@ -192,6 +192,14 @@ except Exception:
     print(0)' "$API_BODY_FILE" 2>/dev/null
 }
 
+# 指定 tag 的 Release 四资产是否齐套（复用唯一权威 check-release-assets.py --strict）。
+# 参数：仓库 slug、tag；返回 0=齐套，1=不齐/读不到。
+release_assets_complete() {
+  local repo="$1" tag="$2"
+  GH_TOKEN="$GITHUB_TOKEN" python3 "$SCRIPT_DIR/../scripts/guards/check-release-assets.py" \
+    --repo "$repo" --tag "$tag" --strict >/dev/null 2>&1
+}
+
 # 限额是否已经打满：403/429 且剩余 0，或带 retry-after
 is_rate_limited() {
   case "$API_HTTP_CODE" in
@@ -246,30 +254,25 @@ if [ -z "$OFFICIAL_TAG" ]; then
   exit 0
 fi
 
-# ── ② 本仓最新 Release tag（已发布 = 已对齐的那个版本） ────────────────────
-MIRROR_TAG=""
-api_fetch "/repos/${MIRROR_REPO_SLUG}/releases/latest" --with-token
-is_rate_limited && finish_rate_limited "读取本仓最新 Release"
+# ── ② 精确检查「官方最新 tag」对应的 Release 在本仓是否已存在且四资产齐套 ──
+# 不拿 /releases/latest 与官方最新比：latest 按创建时间而非版本号，发版顺序错乱会
+# 导致永远不相等 → 反复构建同一已发布版本。/releases/tags/<tag> 对 draft 返回 404；
+# 存在但资产不齐套（部分成功发布）也需要补齐，由 check-release-assets.py --strict 判定。
+api_fetch "/repos/${MIRROR_REPO_SLUG}/releases/tags/${OFFICIAL_TAG}" --with-token
+is_rate_limited && finish_rate_limited "读取本仓指定 tag 的 Release"
 case "$API_HTTP_CODE" in
-  2??) MIRROR_TAG="$(body_field tag_name)" ;;
+  200)
+    if release_assets_complete "$MIRROR_REPO_SLUG" "$OFFICIAL_TAG"; then
+      log_line "结论：官方=${OFFICIAL_TAG} 已发布且四资产齐套，无需动作"
+      trim_log
+      exit 0
+    fi
+    log_line "官方=${OFFICIAL_TAG} 本仓已有 Release 但资产不齐套 → 需要补齐" ;;
   404)
-    # 本仓把最新 Release 标成 prerelease 时 /releases/latest 会 404 → 退到列表首条
-    api_fetch "/repos/${MIRROR_REPO_SLUG}/releases?per_page=1" --with-token
-    is_rate_limited && finish_rate_limited "读取本仓 release 列表"
-    case "$API_HTTP_CODE" in
-      2??) MIRROR_TAG="$(body_first_release_tag)" ;;
-      *) finish_failure "读取本仓 release 列表" ;;
-    esac ;;
-  *) finish_failure "读取本仓最新 Release" ;;
+    log_line "官方=${OFFICIAL_TAG} 本仓尚无该 Release → 需要构建" ;;
+  *)
+    finish_failure "读取本仓指定 tag 的 Release" ;;
 esac
-
-log_line "官方=${OFFICIAL_TAG} 本仓=${MIRROR_TAG:-（无 Release）}"
-
-if [ "$OFFICIAL_TAG" = "$MIRROR_TAG" ]; then
-  log_line "结论：已对齐，无需动作"
-  trim_log
-  exit 0
-fi
 
 # ── ③ 有构建在跑就不插队（build.yml 是 cancel-in-progress，插队会取消它） ──
 api_fetch "/repos/${MIRROR_REPO_SLUG}/actions/workflows/build.yml/runs?status=in_progress&per_page=1" --with-token
@@ -331,7 +334,7 @@ API_RATE_REMAINING="$(grep -i '^x-ratelimit-remaining:' "$API_HEADERS_FILE" 2>/d
 API_RATE_RESET="$(grep -i '^x-ratelimit-reset:' "$API_HEADERS_FILE" 2>/dev/null | tr -d '\r' | awk '{print $2}' | tail -1)"
 
 case "$API_HTTP_CODE" in
-  204) log_line "已派发 watch-official（HTTP 204）：官方 ${OFFICIAL_TAG} ≠ 本仓 ${MIRROR_TAG}" ;;
+  204) log_line "已派发 watch-official（HTTP 204）：官方 ${OFFICIAL_TAG} 在本仓缺失或资产不齐套" ;;
   *)
     if is_rate_limited; then
       finish_rate_limited "派发 watch-official"
