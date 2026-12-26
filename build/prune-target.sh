@@ -141,12 +141,18 @@ if white.get('workspaceRuntimeDeps'):
 #   原则：**类型层依赖永不裁剪** —— @types/* 与 typescript/@typescript-eslint/* 体积很小，却是 tsc 的必需品。
 #   "非白名单就删"对它们是错的：类型层缺失只会表现为 TS2339 / TS7026 这类诡异报错。
 #   配套：白名单 extra 也补了 @types/react / @types/react-dom，双保险。
-def _keep_devdep(k):
+def _keep_devdep(k, spec=''):
     if k in whitelist:
         return True
     if k.startswith('@types/'):
         return True
     if k == 'typescript' or k.startswith('@typescript-eslint/'):
+        return True
+    # 上游用 npm 别名并行发多个 TS 主版本（如 typescript7 = npm:typescript@7.1.2），
+    #   scripts/typescript-compiler.ts 直接 import 'typescript7'。名字不叫 typescript
+    #   但仍是编译器（类型层 / 构建必需），只认精确名会把别名剥掉 → build 报
+    #   ERR_MODULE_NOT_FOUND: Cannot find package 'typescript7'。按名字前缀或 npm 别名值一并保留。
+    if k.startswith('typescript') or str(spec).startswith('npm:typescript@'):
         return True
     return False
 
@@ -155,7 +161,7 @@ root_pkg = os.path.join(build_src, 'package.json')
 try:
     data = json.load(open(root_pkg, encoding='utf-8'))
     dev = data.get('devDependencies') or {}
-    candidates = [k for k in dev if not _keep_devdep(k)]
+    candidates = [k for k in dev if not _keep_devdep(k, dev.get(k))]
     if candidates:
         for k in candidates:
             dev.pop(k, None)

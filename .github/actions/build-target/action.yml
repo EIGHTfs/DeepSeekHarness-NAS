@@ -215,7 +215,7 @@ runs:
         LEFTHOOK: '0'
       run: |
         set -uo pipefail
-        LOGS=$(ls -1t build/master-build/*.log assets/pnpm-install.log 2>/dev/null | head -3 || true)
+        LOGS=$(ls -1t build/master-build/*.log build/master-build/*/pnpm-build.log assets/pnpm-install.log 2>/dev/null | head -4 || true)
         if [ -z "${LOGS:-}" ]; then
           echo "… 未找到构建日志，跳过自动学习"
           exit 0
