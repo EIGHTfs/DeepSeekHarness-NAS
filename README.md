@@ -39,7 +39,8 @@ scripts/connect-local.bat                # Windows：双击后按提示输入 NA
 - 安装向导可留空端口（用打包默认）；卸载向导默认**保留数据**，选「彻底删除」才清数据；卸载走 Web UI（命令行会被平台拒绝）。
 - 回退旧版：Web UI 卸载（保持默认「保留数据」）→ 装旧版包 → 直接启动。数据按版本目录隔离，各版本用各自的配置与会话。
 
-### 从套件源安装（可自动更新）
+<details>
+<summary>从套件源安装（可自动更新）</summary>
 
 套件中心里显示已安装版本、最新在线版本与更新日志，可直接点「更新」；把包作为「套件来源」加进去后，套件中心会按版本比较提示更新。
 
@@ -59,9 +60,12 @@ python3 scripts/pkg-source.py --from-spk-dir /volume1/release --base-url http://
 
 ![套件中心里从本地套件源安装后的效果](https://raw.githubusercontent.com/EIGHTfs/DeepSeekHarness-NAS/main/docs/images/package-source-in-center.jpg)
 
-> 旧版本更新时套件中心可能误报「更新失败」或「卸载成功」（实际已更新成功）。该误报源于生命周期钩子把 `start.sh stop` 的输出冒泡给套件中心，已在打包脚本中修复（stop 输出改为写入 `${PACKAGE_BASE}/var/logs/start-stop-status.log`，不再进入 DSM 返回通道）。若仍在旧包上看到这类提示，先看套件当前版本与进程状态，确认已在新版本运行即可，不要重复安装或卸载。版本检查：`/var/packages/DeepSeekHarness-NAS/INFO` 的 `version`，与 `apps/cli/package.json` 的 version（形如 `0.3.0-rc.3`）。
+> 旧版本更新时套件中心可能误报「更新失败」或「卸载成功」（实际已更新成功）。该误报源于生命周期钩子把 `start.sh stop` 的输出冒泡给套件中心，已在打包脚本中修复。若仍在旧包上看到这类提示，先看套件当前版本与进程状态，确认已在新版本运行即可，不要重复安装或卸载。版本检查：`/var/packages/DeepSeekHarness-NAS/INFO` 的 `version`，与 `apps/cli/package.json` 的 version（形如 `0.3.0-rc.3`）。
 
-### Docker 版的环境变量
+</details>
+
+<details>
+<summary>Docker 版的环境变量</summary>
 
 | 变量 | 作用 |
 |---|---|
@@ -71,9 +75,12 @@ python3 scripts/pkg-source.py --from-spk-dir /volume1/release --base-url http://
 | `DSH_ADVERTISE_URL` | 你实际访问的外部地址（如 `http://10.10.31.93:3090`），容器启动时用它打印认证链接 |
 | `DSH_WORKSPACES_MANIFEST` | 挂载清单路径（默认 `/etc/dsh/workspaces.json`），把宿主目录接成 `/workspace/<名>` |
 
-### 自动更新后旧数据不会自动搬过来
+</details>
 
-数据按版本目录隔离是设计：升级（套件中心更新或自动更新）后新版本用新的 `var/<版本>/.dsh`，旧版本的数据仍在原目录，**不会自动迁移**。要把设置、凭据、插件配置带过来，用仓库里的迁移脚本（先看候选、再演练、最后才写盘）：
+<details>
+<summary>升级后数据自动继承 / 迁移脚本</summary>
+
+数据按版本目录隔离是设计；新版本首次启动时会自动继承上一版 `.dsh`（含设置/凭据/插件/会话），无需手动操作。只在需要指定源版本、只迁配置或归档旧数据时用迁移脚本：
 
 ```bash
 ./scripts/migrate-dsh-home.sh list                                   # 列出可迁的旧版本目录（只读）
@@ -82,6 +89,8 @@ python3 scripts/pkg-source.py --from-spk-dir /volume1/release --base-url http://
 ./scripts/migrate-dsh-home.sh migrate --from <旧版本> --config-only --confirm   # 只迁配置，不带会话
 ./scripts/migrate-dsh-home.sh prune --version <旧版本> --confirm      # 旧数据改名归档（可恢复）
 ```
+
+</details>
 
 ## 常用操作（start.sh）
 
@@ -103,7 +112,8 @@ appcenter-cli start DeepSeekHarness-NAS         # 飞牛启停（stop/status/che
 
 数据按版本隔离：`<平台应用数据目录>/<版本>/`（群晖为 `/volume1/@appdata/<包名>/<版本>/`），内含 `.dsh/`（即 `DSH_HOME`）、`ports`、日志与 PID。升级、回退、并存各用各的目录，互不覆盖；卸载默认保留，`--delete-data` 才删。目录明细见 [打包规范](docs/打包规范.md) 第 13 节。
 
-## 构建与发布
+<details>
+<summary>构建与发布</summary>
 
 ```bash
 ./build/build-common.sh              # 全量约 15-20 分钟（不指定源码目录 → 按 --tag 或自探测）
@@ -116,7 +126,10 @@ SKIP_BUILD=1 ./build/build-common.sh   # 复用已有 target（秒级）
 
 发版走 GitHub Actions：推 tag、手动 `workflow_dispatch`（有 `arch`、`dsh_tag` 入参）、或由看门狗自动对齐官方 tag。
 
-## 脚本与环境变量索引
+</details>
+
+<details>
+<summary>脚本与环境变量索引</summary>
 
 ### 构建与打包
 
@@ -199,6 +212,8 @@ SKIP_BUILD=1 ./build/build-common.sh   # 复用已有 target（秒级）
 | `ARCH` / `BUILD_ARCH` | `x86_64` | 目标架构覆盖（`x86_64` / `arm64`） |
 | `APP_NAME` `D_SRC` `D_BUILD` `D_STAGING` `D_REL` `D_SCRIPTS` `D_ASSETS` | 读 config | 名称与工作区目录临时覆盖 |
 | `vars.BUILD_SPK` / `vars.BUILD_FPK` / `vars.PRUNE_OLD_ASSETS`（Actions） | 空 | 前两者 `false` 跳过对应产物；后者 `false` 关闭残留清理 |
+
+</details>
 
 ## 排查
 
